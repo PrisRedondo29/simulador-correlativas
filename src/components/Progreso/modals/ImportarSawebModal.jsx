@@ -24,6 +24,7 @@ import { parseSawebTexts } from "../../../utils/sawebParser";
 import { extractTextFromPdfFile } from "../../../utils/pdfTextExtractor";
 import { downloadPlanillaPlanPDF } from "../../../hooks/Simulador/useSimuladorPDF";
 import planService from "../../../services/planService";
+import { trackSawebImportFailed } from "../../../services/analyticsService";
 import { PLAN_POLICIES } from "../../../config/planPolicies";
 
 /**
@@ -91,7 +92,9 @@ export default function ImportarSawebModal({
       const parsed = parseSawebTexts([rawText], targetMaterias);
       setVerifiedResult({ ...parsed, targetPlan, targetMaterias });
 
+      const origin = resolvePlanMaterias ? "onboarding" : "mis_materias";
       if (parsed.totalMatched === 0) {
+        trackSawebImportFailed({ origin, errorCategory: "no_subjects_matched" });
         addToast({
           title: "No se detectaron materias del plan",
           description:
@@ -100,6 +103,8 @@ export default function ImportarSawebModal({
         });
       }
     } catch {
+      const origin = resolvePlanMaterias ? "onboarding" : "mis_materias";
+      trackSawebImportFailed({ origin, errorCategory: "verification_error" });
       addToast({
         title: "No se pudo verificar el plan",
         description: "Intentá nuevamente o seleccioná tu plan manualmente.",
@@ -117,11 +122,13 @@ export default function ImportarSawebModal({
     event.target.value = "";
     if (!file) return;
 
+    const origin = resolvePlanMaterias ? "onboarding" : "mis_materias";
     setReadingPdf(true);
     try {
       const { text, numPages } = await extractTextFromPdfFile(file);
       const trimmed = text.trim();
       if (!trimmed) {
+        trackSawebImportFailed({ origin, errorCategory: "empty_pdf_text" });
         addToast({
           title: "PDF sin texto legible",
           description:
@@ -135,6 +142,7 @@ export default function ImportarSawebModal({
       setPdfInfo({ name: file.name, numPages });
       await runVerification(trimmed);
     } catch {
+      trackSawebImportFailed({ origin, errorCategory: "pdf_read_error" });
       addToast({
         title: "Error al leer el PDF",
         description: "Verificá que el archivo no esté dañado e intentá nuevamente.",

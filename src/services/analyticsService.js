@@ -4,23 +4,27 @@
  * Ningún componente debe importar `posthog-js` directamente.
  *
  * Garantías:
- *  - Opt-in explícito (`unlu_analytics_consent:v1`): cero captura e cero persistencia antes de aceptar.
- *  - Exclusión estricta de Vitest / `MODE === 'test'` y hosts no autorizados.
+ *  - Opt-in explícito (`unlu_analytics_consent:v1`): cero captura y cero persistencia antes de aceptar.
+ *  - Separación explícita y fail-safe por entorno (`VITE_ANALYTICS_ENVIRONMENT`: `local | preview | production`).
+ *  - Exclusión estricta de Vitest / `MODE === 'test'` y hosts que no coincidan con el entorno declarado.
+ *  - Metadatos obligatorios en todos los eventos (`app_environment`, `app_version`).
  *  - Autocapture, Session Replay, Heatmaps y Web Vitals previos desactivados.
- *  - Zero-PII: sanitización de propiedades, URLs y parámetros UTM.
+ *  - Zero-PII: sanitización mediante `before_send` (preservando `$set`/`$set_once`), URLs y parámetros UTM.
  *  - Resiliencia total: si PostHog falla o es bloqueado, la app continúa intacta.
  */
 
 import storageRepository from './storageRepository';
+import { CURRENT_RELEASE_VERSION } from '../config/releaseNotes';
 import {
     getTrafficAttributionParams,
-    isAnalyticsHostAllowed,
     sanitizeAnalyticsUrl,
+    validateAnalyticsEnvironmentConfig,
 } from '../utils/analyticsAttribution';
 
 export const DEFAULT_POSTHOG_HOST = 'https://eu.i.posthog.com';
 
 const MAX_PROP_STRING_LENGTH = 100;
+const PRESERVED_NESTED_OBJECT_KEYS = new Set(['$set', '$set_once']);
 const FORBIDDEN_PII_KEYS = new Set([
     'uid',
     'email',
@@ -89,10 +93,65 @@ function getEnvValues() {
     return {
         posthogKey: import.meta.env.VITE_POSTHOG_KEY || '',
         posthogHost: import.meta.env.VITE_POSTHOG_HOST || DEFAULT_POSTHOG_HOST,
-        isTestEnv: import.meta.env.MODE === 'test' || Boolean(import.meta.env.VITEST),
-        isDev: import.meta.env.DEV === true,
+        analyticsEnvironment: import.meta.env.VITE_ANALYTICS_ENVIRONMENT || '',
         allowedHostsEnv: import.meta.env.VITE_ANALYTICS_ALLOWED_HOSTS,
+        deploymentBranch:
+            import.meta.env.VITE_DEPLOYMENT_BRANCH ||
+            import.meta.env.VITE_VERCEL_GIT_COMMIT_REF ||
+            '',
+        deploymentCommit:
+            import.meta.env.VITE_DEPLOYMENT_COMMIT ||
+            import.meta.env.VITE_VERCEL_GIT_COMMIT_SHA ||
+            '',
+        isTestEnv: import.meta.env.MODE === 'test' || Boolean(import.meta.env.VITEST),
     };
+}
+
+/**
+ * Valida la configuración activa de entorno y hostname.
+ */
+function resolveAnalyticsValidation() {
+    const env = getEnvValues();
+    const hostname = typeof window !== 'undefined' ? window.location?.hostname : '';
+    return validateAnalyticsEnvironmentConfig({
+        environment: env.analyticsEnvironment,
+        hostname,
+        allowedHostsEnv: env.allowedHostsEnv,
+        isTestEnv: env.isTestEnv,
+    });
+}
+
+/**
+ * Construye los metadatos obligatorios de entorno y versión que viajan en todos los eventos.
+ * En entornos no productivos (`local`, `preview`), adjunta opcionalmente `deployment_branch` y `deployment_commit`.
+ *
+ * @returns {Record<string, string>}
+ */
+export function getAnalyticsEnvironmentMetadata() {
+    const env = getEnvValues();
+    const validation = resolveAnalyticsValidation();
+    if (!validation.environment) return {};
+
+    /** @type {Record<string, string>} */
+    const metadata = {
+        app_environment: validation.environment,
+        app_version: CURRENT_RELEASE_VERSION,
+    };
+
+    if (validation.environment !== 'production') {
+        const branch =
+            typeof env.deploymentBranch === 'string' ? env.deploymentBranch.trim() : '';
+        const commit =
+            typeof env.deploymentCommit === 'string' ? env.deploymentCommit.trim() : '';
+        if (branch) {
+            metadata.deployment_branch = branch.slice(0, 60);
+        }
+        if (commit) {
+            metadata.deployment_commit = commit.slice(0, 40);
+        }
+    }
+
+    return metadata;
 }
 
 function canRunAnalytics() {
@@ -102,20 +161,20 @@ function canRunAnalytics() {
     const env = getEnvValues();
     if (!env.posthogKey) return false;
 
-    return isAnalyticsHostAllowed(window.location?.hostname, {
-        isTestEnv: env.isTestEnv,
-        isDev: env.isDev,
-        allowedHostsEnv: env.allowedHostsEnv,
-    });
+    const validation = resolveAnalyticsValidation();
+    return validation.allowed;
 }
 
 /**
  * Sanitiza propiedades de eventos y propiedades automáticas de PostHog para impedir filtración de PII.
+ * Preserva y sanitiza recursivamente sub-objetos de propiedades de persona (`$set` y `$set_once`).
+ *
  * @param {Record<string, any>} props
+ * @param {number} [depth]
  * @returns {Record<string, any>}
  */
-export function sanitizeEventProperties(props = {}) {
-    if (!props || typeof props !== 'object') return {};
+export function sanitizeEventProperties(props = {}, depth = 0) {
+    if (!props || typeof props !== 'object' || Array.isArray(props)) return {};
     /** @type {Record<string, any>} */
     const clean = {};
 
@@ -129,6 +188,17 @@ export function sanitizeEventProperties(props = {}) {
             continue;
         }
 
+        if (
+            depth === 0 &&
+            PRESERVED_NESTED_OBJECT_KEYS.has(key) &&
+            value &&
+            typeof value === 'object' &&
+            !Array.isArray(value)
+        ) {
+            clean[key] = sanitizeEventProperties(value, depth + 1);
+            continue;
+        }
+
         if (typeof value === 'string') {
             clean[key] = value.slice(0, MAX_PROP_STRING_LENGTH);
         } else if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
@@ -137,6 +207,29 @@ export function sanitizeEventProperties(props = {}) {
     }
 
     return clean;
+}
+
+/**
+ * Hook `before_send` para `posthog.init`.
+ * Sanitiza propiedades del evento (incluyendo `$set`/`$set_once`) y garantiza que todo evento enviado
+ * lleve `app_environment` y `app_version` válidos; si el entorno dejó de ser válido, descarta el envío.
+ *
+ * @param {any} event
+ * @returns {any | null}
+ */
+export function handlePostHogBeforeSend(event) {
+    if (!event || typeof event !== 'object') return null;
+    const envMeta = getAnalyticsEnvironmentMetadata();
+    if (!envMeta.app_environment) return null;
+
+    const sanitizedProps = sanitizeEventProperties(event.properties || {});
+    return {
+        ...event,
+        properties: {
+            ...sanitizedProps,
+            ...envMeta,
+        },
+    };
 }
 
 function clearPostHogPersistence() {
@@ -203,6 +296,7 @@ function applyIdentityOnClient(client) {
                 client.identify?.(currentAuthUid, {
                     auth_state: 'authenticated',
                     has_google_account: true,
+                    ...getAnalyticsEnvironmentMetadata(),
                 });
                 lastIdentifiedUid = currentAuthUid;
             }
@@ -240,7 +334,7 @@ async function ensurePostHogInitialized() {
                 capture_performance: false,
                 persistence: 'localStorage',
                 person_profiles: 'identified_only',
-                sanitize_properties: (props) => sanitizeEventProperties(props),
+                before_send: handlePostHogBeforeSend,
             });
 
             if (storageRepository.getAnalyticsConsent() !== 'accepted') {
@@ -251,8 +345,10 @@ async function ensurePostHogInitialized() {
 
             posthogClient = client;
 
+            const envMeta = getAnalyticsEnvironmentMetadata();
             const { userTenure, isFirstAnalyticsSession } = resolveAndPersistFirstSeen();
             client.register?.({
+                ...envMeta,
                 user_tenure: userTenure,
                 auth_state: currentAuthUid ? 'authenticated' : 'anonymous',
             });
@@ -265,6 +361,7 @@ async function ensurePostHogInitialized() {
                     sanitizeEventProperties({
                         user_tenure: userTenure,
                         ...getTrafficAttributionParams(),
+                        ...envMeta,
                     }),
                 );
             }
@@ -334,6 +431,7 @@ export function syncAnalyticsAuthUser(uid) {
         return;
     }
     posthogClient.register?.({
+        ...getAnalyticsEnvironmentMetadata(),
         auth_state: currentAuthUid ? 'authenticated' : 'anonymous',
     });
     applyIdentityOnClient(posthogClient);
@@ -345,6 +443,7 @@ function emitPageview(client, path, title) {
     lastPageviewPath = path;
 
     const attribution = getTrafficAttributionParams();
+    const envMeta = getAnalyticsEnvironmentMetadata();
     client.capture?.(
         '$pageview',
         sanitizeEventProperties({
@@ -355,12 +454,13 @@ function emitPageview(client, path, title) {
                     ? sanitizeAnalyticsUrl(window.location.href)
                     : path,
             ...attribution,
+            ...envMeta,
         }),
     );
 }
 
 /**
- * Emite un evento deliberado en PostHog respetando consentimiento y Zero-PII.
+ * Emite un evento deliberado en PostHog respetando consentimiento, entorno y Zero-PII.
  * @param {string} eventName
  * @param {Record<string, any>} [params]
  */
@@ -370,7 +470,14 @@ export const track = async (eventName, params = {}) => {
         const client = await ensurePostHogInitialized();
         if (!client) return;
 
-        client.capture?.(eventName, sanitizeEventProperties(params));
+        const envMeta = getAnalyticsEnvironmentMetadata();
+        client.capture?.(
+            eventName,
+            sanitizeEventProperties({
+                ...params,
+                ...envMeta,
+            }),
+        );
     } catch {
         // Silencioso si el navegador o ad-blocker bloquea el envío
     }

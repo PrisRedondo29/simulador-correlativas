@@ -45,6 +45,22 @@
   <link rel="preconnect" href="https://simulador-de-avance-unlu.firebaseapp.com" crossorigin>
   <link rel="preconnect" href="https://firebase.googleapis.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      try {
+        var savedTheme = localStorage.getItem('theme');
+        var isDark = savedTheme === 'dark';
+        var root = document.documentElement;
+        if (isDark) {
+          root.classList.add('dark');
+          root.style.colorScheme = 'dark';
+        } else {
+          root.classList.remove('dark');
+          root.style.colorScheme = 'light';
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
 
 <body>
@@ -58,16 +74,14 @@
         font-family: 'Inter', sans-serif;
       }
 
-      @media (prefers-color-scheme: dark) {
-        #loader-skeleton {
-          background-color: #0F1419;
-        }
-        .sk-sidebar {
-          border-right-color: #2A3540 !important;
-        }
-        .sk-box {
-          background-color: #161D24 !important;
-        }
+      html.dark #loader-skeleton {
+        background-color: #0F1419;
+      }
+      html.dark .sk-sidebar {
+        border-right-color: #2A3540 !important;
+      }
+      html.dark .sk-box {
+        background-color: #161D24 !important;
       }
 
       .sk-sidebar {

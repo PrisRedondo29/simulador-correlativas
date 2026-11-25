@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import storageRepository, { CURRENT_ONBOARDING_VERSION } from '../../services/storageRepository';
 import { CURRENT_RELEASE_VERSION } from '../../config/releaseNotes';
@@ -76,5 +76,26 @@ describe('WhatsNewModal - Novedades 2.0.0 para usuarios recurrentes vs nuevos', 
             </MemoryRouter>,
         );
         expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    it('se abre automáticamente cuando un usuario recurrente de v1.x completa u omite el OnboardingGate (sin silenciar last_seen_release_version)', () => {
+        // Estado inicial de usuario v1.x: aún no tenía onboardingVersion = 1 ni lastSeenReleaseVersion
+        expect(storageRepository.getOnboardingVersionCompleted()).toBe(0);
+        expect(storageRepository.getLastSeenReleaseVersion()).toBeNull();
+
+        render(
+            <MemoryRouter initialEntries={['/mis-materias']}>
+                <WhatsNewModal />
+            </MemoryRouter>,
+        );
+        expect(screen.queryByRole('dialog')).toBeNull();
+
+        // Al omitir el asistente o recuperar sus datos existentes desde la nube, solo se marca onboarding completado
+        act(() => {
+            storageRepository.setOnboardingVersionCompleted(CURRENT_ONBOARDING_VERSION);
+        });
+
+        expect(screen.getByRole('dialog')).toBeTruthy();
+        expect(screen.getByText(/Versión 2\.0\.0/i)).toBeTruthy();
     });
 });

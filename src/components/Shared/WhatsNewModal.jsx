@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
     Button,
     Chip,
@@ -14,7 +14,10 @@ import {
     getCurrentRelease,
     getReleaseHighlights,
 } from '../../config/releaseNotes';
-import storageRepository, { CURRENT_ONBOARDING_VERSION } from '../../services/storageRepository';
+import storageRepository, {
+    CURRENT_ONBOARDING_VERSION,
+    subscribeStorageChanges,
+} from '../../services/storageRepository';
 
 function shouldShowWhatsNewInitial(pathname) {
     if (pathname === '/novedades' || pathname === '/legal') return false;
@@ -34,6 +37,13 @@ export default function WhatsNewModal() {
     const navigate = useNavigate();
     const location = useLocation();
     const [isOpen, setIsOpen] = useState(() => shouldShowWhatsNewInitial(location.pathname));
+
+    useEffect(() => {
+        const syncVisibility = () => {
+            setIsOpen(shouldShowWhatsNewInitial(location.pathname));
+        };
+        return subscribeStorageChanges(syncVisibility);
+    }, [location.pathname]);
 
     if (!isOpen) return null;
 

@@ -5,8 +5,10 @@ import {
     extractReferrerHost,
     getTrafficAttributionParams,
     isAnalyticsHostAllowed,
+    normalizeAnalyticsEnvironment,
     parseAllowedAnalyticsHosts,
     sanitizeAnalyticsUrl,
+    validateAnalyticsEnvironmentConfig,
 } from './analyticsAttribution';
 
 function createMemoryStorage() {
@@ -27,30 +29,217 @@ function createMemoryStorage() {
     };
 }
 
-describe('analyticsAttribution - filtro de dominios GA4 y persistencia UTM SPA', () => {
-    it('permite solo hostnames autorizados en producción y habilita siempre en DEV', () => {
-        expect(parseAllowedAnalyticsHosts('')).toEqual(['mi-avance-academico.vercel.app']);
-        expect(parseAllowedAnalyticsHosts('avance.unlu.edu.ar, custom.app ')).toEqual([
-            'avance.unlu.edu.ar',
-            'custom.app',
+describe('analyticsAttribution - separación de entornos PostHog, hostnames y persistencia UTM SPA', () => {
+    it('valida entorno local únicamente para localhost y 127.0.0.1 (cualquier puerto)', () => {
+        expect(normalizeAnalyticsEnvironment('local')).toBe('local');
+        expect(normalizeAnalyticsEnvironment(' LOCAL ')).toBe('local');
+
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'local',
+                hostname: 'localhost',
+                isTestEnv: false,
+            }),
+        ).toEqual({
+            allowed: true,
+            environment: 'local',
+            hostname: 'localhost',
+            reason: 'ok',
+        });
+
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'local',
+                hostname: '127.0.0.1',
+                isTestEnv: false,
+            }),
+        ).toEqual({
+            allowed: true,
+            environment: 'local',
+            hostname: '127.0.0.1',
+            reason: 'ok',
+        });
+
+        // Discrepancia: entorno local pero corriendo en dominio productivo o preview
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'local',
+                hostname: 'mi-avance-academico.vercel.app',
+                isTestEnv: false,
+            }),
+        ).toMatchObject({
+            allowed: false,
+            reason: 'environment_host_mismatch',
+        });
+    });
+
+    it('valida entorno preview solo en hostnames preview autorizados y bloquea localhost o producción', () => {
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'preview',
+                hostname: 'simulador-correlativas-git-dev-priscila.vercel.app',
+                allowedHostsEnv: 'simulador-correlativas-git-dev-priscila.vercel.app',
+                isTestEnv: false,
+            }),
+        ).toEqual({
+            allowed: true,
+            environment: 'preview',
+            hostname: 'simulador-correlativas-git-dev-priscila.vercel.app',
+            reason: 'ok',
+        });
+
+        // Soporta patrón acotado con prefijo del proyecto pero rechaza comodín global *.vercel.app
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'preview',
+                hostname: 'mi-avance-academico-git-dev-team.vercel.app',
+                allowedHostsEnv: 'mi-avance-academico-*.vercel.app',
+                isTestEnv: false,
+            }).allowed,
+        ).toBe(true);
+
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'preview',
+                hostname: 'otro-proyecto.vercel.app',
+                allowedHostsEnv: '*.vercel.app',
+                isTestEnv: false,
+            }),
+        ).toMatchObject({
+            allowed: false,
+            reason: 'unauthorized_hostname',
+        });
+
+        // Preview sin VITE_ANALYTICS_ALLOWED_HOSTS se desactiva por seguridad
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'preview',
+                hostname: 'mi-avance-academico-git-dev.vercel.app',
+                allowedHostsEnv: '',
+                isTestEnv: false,
+            }),
+        ).toMatchObject({
+            allowed: false,
+            reason: 'missing_preview_allowed_hosts',
+        });
+
+        // Preview nunca puede ejecutarse sobre localhost ni sobre el dominio canónico de producción
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'preview',
+                hostname: 'localhost',
+                allowedHostsEnv: 'localhost',
+                isTestEnv: false,
+            }),
+        ).toMatchObject({
+            allowed: false,
+            reason: 'environment_host_mismatch',
+        });
+
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'preview',
+                hostname: 'mi-avance-academico.vercel.app',
+                allowedHostsEnv: 'mi-avance-academico.vercel.app',
+                isTestEnv: false,
+            }),
+        ).toMatchObject({
+            allowed: false,
+            reason: 'environment_host_mismatch',
+        });
+    });
+
+    it('valida entorno production únicamente en dominios productivos autorizados y rechaza localhost o URLs preview', () => {
+        expect(parseAllowedAnalyticsHosts('')).toEqual([
+            'mi-avance-academico.vercel.app',
+            'trayectoria.codesunlu.tech',
         ]);
 
         expect(
-            isAnalyticsHostAllowed('mi-avance-academico.vercel.app', { isDev: false, isTestEnv: false }),
-        ).toBe(true);
-        expect(
-            isAnalyticsHostAllowed('clon-externo.netlify.app', { isDev: false, isTestEnv: false }),
-        ).toBe(false);
-        expect(
-            isAnalyticsHostAllowed('dev-simulador.vercel.app', {
-                isDev: false,
+            validateAnalyticsEnvironmentConfig({
+                environment: 'production',
+                hostname: 'mi-avance-academico.vercel.app',
+                allowedHostsEnv: '',
                 isTestEnv: false,
-                allowedHostsEnv: 'mi-avance-academico.vercel.app,dev-simulador.vercel.app',
             }),
+        ).toEqual({
+            allowed: true,
+            environment: 'production',
+            hostname: 'mi-avance-academico.vercel.app',
+            reason: 'ok',
+        });
+
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'production',
+                hostname: 'trayectoria.codesunlu.tech',
+                allowedHostsEnv: '',
+                isTestEnv: false,
+            }).allowed,
         ).toBe(true);
-        expect(isAnalyticsHostAllowed('localhost', { isDev: true, isTestEnv: false })).toBe(true);
-        // En Vitest (isTestEnv por defecto) bloquea incluso hostnames de producción
-        expect(isAnalyticsHostAllowed('mi-avance-academico.vercel.app')).toBe(false);
+
+        // Un despliegue Preview de Vercel con VITE_ANALYTICS_ENVIRONMENT=production mal configurado es bloqueado
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'production',
+                hostname: 'mi-avance-academico-git-dev-user.vercel.app',
+                allowedHostsEnv: '',
+                isTestEnv: false,
+            }),
+        ).toMatchObject({
+            allowed: false,
+            reason: 'unauthorized_hostname',
+        });
+
+        // Localhost nunca puede enviar eventos etiquetados como production aunque figure en allowedHostsEnv
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'production',
+                hostname: 'localhost',
+                allowedHostsEnv: 'localhost,mi-avance-academico.vercel.app',
+                isTestEnv: false,
+            }),
+        ).toMatchObject({
+            allowed: false,
+            reason: 'environment_host_mismatch',
+        });
+    });
+
+    it('desactiva analítica de forma fail-safe ante entorno ausente, inválido o ejecución en Vitest', () => {
+        expect(normalizeAnalyticsEnvironment('')).toBeNull();
+        expect(normalizeAnalyticsEnvironment('staging')).toBeNull();
+        expect(normalizeAnalyticsEnvironment(null)).toBeNull();
+
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: '',
+                hostname: 'mi-avance-academico.vercel.app',
+                isTestEnv: false,
+            }),
+        ).toMatchObject({
+            allowed: false,
+            environment: null,
+            reason: 'missing_or_invalid_environment',
+        });
+
+        expect(
+            validateAnalyticsEnvironmentConfig({
+                environment: 'production-typo',
+                hostname: 'mi-avance-academico.vercel.app',
+                isTestEnv: false,
+            }),
+        ).toMatchObject({
+            allowed: false,
+            environment: null,
+            reason: 'missing_or_invalid_environment',
+        });
+
+        // En Vitest (isTestEnv por defecto) bloquea siempre
+        expect(
+            isAnalyticsHostAllowed('mi-avance-academico.vercel.app', {
+                environment: 'production',
+            }),
+        ).toBe(false);
     });
 
     it('sanitiza URLs eliminando query params arbitrarios y hashes pero conservando UTMs', () => {

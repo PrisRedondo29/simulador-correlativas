@@ -58,6 +58,7 @@ export default defineConfig({
           '**/*.map',
           'assets/vendor-utils-*.js',
           'assets/vendor-pdf-*.js',
+          'assets/vendor-analytics-*.js',
           'assets/pdf.worker*.mjs',
           'imgs/dashboard.png',
           'imgs/Priscila*',
@@ -160,6 +161,11 @@ export default defineConfig({
               return 'vendor-utils';
             }
             
+            // Analítica PostHog (carga diferida tras consentimiento opt-in)
+            if (id.includes('posthog')) {
+              return 'vendor-analytics';
+            }
+
             // Iconos
             if (id.includes('lucide') || id.includes('fontawesome')) {
               return 'vendor-icons';

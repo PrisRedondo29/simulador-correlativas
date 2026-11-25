@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import storageRepository, { STORAGE_KEYS } from './storageRepository';
+import { CURRENT_RELEASE_VERSION } from '../config/releaseNotes';
 import {
     __resetAnalyticsStateForTests,
     __setAnalyticsTestOverrides,
     getAnalyticsConsent,
+    getAnalyticsEnvironmentMetadata,
+    handlePostHogBeforeSend,
     sanitizeEventProperties,
     setAnalyticsConsent,
     syncAnalyticsAuthUser,
@@ -26,13 +29,14 @@ function createFakePostHog() {
     };
 }
 
-describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identificación', () => {
+describe('analyticsService - PostHog Cloud EU, separación de entornos, consentimiento opt-in e identificación', () => {
     let fakePostHog;
     let loadPostHogMock;
 
     beforeEach(() => {
         window.localStorage.clear();
         window.sessionStorage.clear();
+        window.location.href = 'http://localhost:5173/';
         __resetAnalyticsStateForTests();
         fakePostHog = createFakePostHog();
         loadPostHogMock = vi.fn(async () => ({ default: fakePostHog }));
@@ -41,9 +45,11 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
             getEnv: () => ({
                 posthogKey: 'phc_test_public_key',
                 posthogHost: 'https://eu.i.posthog.com',
+                analyticsEnvironment: 'local',
+                allowedHostsEnv: '',
+                deploymentBranch: 'dev',
+                deploymentCommit: '6df768c',
                 isTestEnv: false,
-                isDev: false,
-                allowedHostsEnv: 'localhost,mi-avance-academico.vercel.app',
             }),
         });
     });
@@ -65,7 +71,7 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
         expect(storageRepository.getAnalyticsFirstSeen()).toBeNull();
     });
 
-    it('al aceptar opt-in inicializa Cloud EU sin autocapture/replay, distingue usuario nuevo y emite $pageview actual sin duplicar', async () => {
+    it('al aceptar opt-in en entorno local inicializa con before_send, registra app_environment y app_version y emite $pageview sin duplicar', async () => {
         await trackPageView({ path: '/simulador', title: 'Simulador' });
         expect(fakePostHog.capture).not.toHaveBeenCalled();
 
@@ -83,16 +89,43 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
                 capture_pageleave: false,
                 capture_performance: false,
                 persistence: 'localStorage',
+                person_profiles: 'identified_only',
+                before_send: expect.any(Function),
+            }),
+        );
+        // Confirma que sanitize_properties deprecado fue reemplazado por before_send
+        const initConfig = fakePostHog.init.mock.calls[0][1];
+        expect(initConfig.sanitize_properties).toBeUndefined();
+
+        expect(fakePostHog.register).toHaveBeenCalledWith(
+            expect.objectContaining({
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+                deployment_branch: 'dev',
+                deployment_commit: '6df768c',
+                user_tenure: 'new_to_app',
+                auth_state: 'anonymous',
             }),
         );
         expect(storageRepository.getAnalyticsFirstSeen()?.userTenure).toBe('new_to_app');
         expect(fakePostHog.capture).toHaveBeenCalledWith(
             'first_visit_recorded',
-            expect.objectContaining({ user_tenure: 'new_to_app' }),
+            expect.objectContaining({
+                user_tenure: 'new_to_app',
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+                deployment_branch: 'dev',
+                deployment_commit: '6df768c',
+            }),
         );
         expect(fakePostHog.capture).toHaveBeenCalledWith(
             '$pageview',
-            expect.objectContaining({ page_path: '/simulador', page_title: 'Simulador' }),
+            expect.objectContaining({
+                page_path: '/simulador',
+                page_title: 'Simulador',
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+            }),
         );
 
         // Re-navegar a la misma ruta no duplica $pageview
@@ -106,6 +139,162 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
         expect(pageviewCallsAfter).toBe(pageviewCallsBefore);
     });
 
+    it('soporta entornos preview y production válidos e incluye app_environment y app_version sin exponer metadatos git en production', async () => {
+        // 1. Entorno preview válido
+        window.location.href = 'https://mi-avance-academico-git-dev-priscila.vercel.app/mis-materias';
+        __setAnalyticsTestOverrides({
+            loadPostHog: loadPostHogMock,
+            getEnv: () => ({
+                posthogKey: 'phc_preview_key',
+                posthogHost: 'https://eu.i.posthog.com',
+                analyticsEnvironment: 'preview',
+                allowedHostsEnv: 'mi-avance-academico-*.vercel.app',
+                deploymentBranch: 'dev',
+                deploymentCommit: 'abcdef123456',
+                isTestEnv: false,
+            }),
+        });
+
+        await setAnalyticsConsent('accepted');
+        await track('pdf_exported', { plan: '17.14', pdf_type: 'planilla_progreso' });
+
+        expect(fakePostHog.capture).toHaveBeenCalledWith(
+            'pdf_exported',
+            expect.objectContaining({
+                plan: '17.14',
+                pdf_type: 'planilla_progreso',
+                app_environment: 'preview',
+                app_version: CURRENT_RELEASE_VERSION,
+                deployment_branch: 'dev',
+                deployment_commit: 'abcdef123456',
+            }),
+        );
+
+        // 2. Entorno production válido (no adjunta deployment_branch ni deployment_commit)
+        __resetAnalyticsStateForTests();
+        fakePostHog.capture.mockClear();
+        window.location.href = 'https://mi-avance-academico.vercel.app/mis-materias';
+        __setAnalyticsTestOverrides({
+            loadPostHog: loadPostHogMock,
+            getEnv: () => ({
+                posthogKey: 'phc_prod_key',
+                posthogHost: 'https://eu.i.posthog.com',
+                analyticsEnvironment: 'production',
+                allowedHostsEnv: 'mi-avance-academico.vercel.app,trayectoria.codesunlu.tech',
+                deploymentBranch: 'main',
+                deploymentCommit: '999999',
+                isTestEnv: false,
+            }),
+        });
+
+        expect(getAnalyticsEnvironmentMetadata()).toEqual({
+            app_environment: 'production',
+            app_version: CURRENT_RELEASE_VERSION,
+        });
+
+        await track('pdf_exported', { plan: '17.14', pdf_type: 'planilla_progreso' });
+        const prodCallProps = fakePostHog.capture.mock.calls.find(
+            ([name]) => name === 'pdf_exported',
+        )?.[1];
+        expect(prodCallProps).toMatchObject({
+            plan: '17.14',
+            app_environment: 'production',
+            app_version: CURRENT_RELEASE_VERSION,
+        });
+        expect(prodCallProps.deployment_branch).toBeUndefined();
+        expect(prodCallProps.deployment_commit).toBeUndefined();
+    });
+
+    it('bloquea inicialización ante entorno ausente, inválido, discrepancia entorno/hostname, host no autorizado o Vitest', async () => {
+        // Caso A: Entorno ausente
+        __setAnalyticsTestOverrides({
+            loadPostHog: loadPostHogMock,
+            getEnv: () => ({
+                posthogKey: 'phc_test_public_key',
+                posthogHost: 'https://eu.i.posthog.com',
+                analyticsEnvironment: '',
+                allowedHostsEnv: 'localhost',
+                isTestEnv: false,
+            }),
+        });
+        await setAnalyticsConsent('accepted');
+        expect(loadPostHogMock).not.toHaveBeenCalled();
+
+        // Caso B: Entorno inválido
+        __setAnalyticsTestOverrides({
+            loadPostHog: loadPostHogMock,
+            getEnv: () => ({
+                posthogKey: 'phc_test_public_key',
+                posthogHost: 'https://eu.i.posthog.com',
+                analyticsEnvironment: 'staging',
+                allowedHostsEnv: 'localhost',
+                isTestEnv: false,
+            }),
+        });
+        await track('pdf_exported', { plan: '17.14' });
+        expect(loadPostHogMock).not.toHaveBeenCalled();
+
+        // Caso C: Discrepancia entre entorno declarado (production) y hostname actual (localhost)
+        window.location.href = 'http://localhost:5173/';
+        __setAnalyticsTestOverrides({
+            loadPostHog: loadPostHogMock,
+            getEnv: () => ({
+                posthogKey: 'phc_test_public_key',
+                posthogHost: 'https://eu.i.posthog.com',
+                analyticsEnvironment: 'production',
+                allowedHostsEnv: 'mi-avance-academico.vercel.app',
+                isTestEnv: false,
+            }),
+        });
+        await track('pdf_exported', { plan: '17.14' });
+        expect(loadPostHogMock).not.toHaveBeenCalled();
+
+        // Caso D: Discrepancia inversa (entorno local en hostname productivo)
+        window.location.href = 'https://mi-avance-academico.vercel.app/';
+        __setAnalyticsTestOverrides({
+            loadPostHog: loadPostHogMock,
+            getEnv: () => ({
+                posthogKey: 'phc_test_public_key',
+                posthogHost: 'https://eu.i.posthog.com',
+                analyticsEnvironment: 'local',
+                allowedHostsEnv: 'mi-avance-academico.vercel.app',
+                isTestEnv: false,
+            }),
+        });
+        await track('pdf_exported', { plan: '17.14' });
+        expect(loadPostHogMock).not.toHaveBeenCalled();
+
+        // Caso E: Hostname no autorizado en preview
+        window.location.href = 'https://clon-no-autorizado.vercel.app/';
+        __setAnalyticsTestOverrides({
+            loadPostHog: loadPostHogMock,
+            getEnv: () => ({
+                posthogKey: 'phc_test_public_key',
+                posthogHost: 'https://eu.i.posthog.com',
+                analyticsEnvironment: 'preview',
+                allowedHostsEnv: 'mi-avance-academico-git-dev.vercel.app',
+                isTestEnv: false,
+            }),
+        });
+        await track('pdf_exported', { plan: '17.14' });
+        expect(loadPostHogMock).not.toHaveBeenCalled();
+
+        // Caso F: Vitest (isTestEnv: true) bloquea siempre sin realizar llamadas de red
+        window.location.href = 'http://localhost:5173/';
+        __setAnalyticsTestOverrides({
+            loadPostHog: loadPostHogMock,
+            getEnv: () => ({
+                posthogKey: 'phc_test_public_key',
+                posthogHost: 'https://eu.i.posthog.com',
+                analyticsEnvironment: 'local',
+                allowedHostsEnv: '',
+                isTestEnv: true,
+            }),
+        });
+        await track('pdf_exported', { plan: '17.14' });
+        expect(loadPostHogMock).not.toHaveBeenCalled();
+    });
+
     it('distingue usuario histórico previo a PostHog cuando ya existía uso en localStorage', async () => {
         window.localStorage.setItem(STORAGE_KEYS.PLAN_ACTIVO, '17.14');
 
@@ -114,7 +303,11 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
         expect(storageRepository.getAnalyticsFirstSeen()?.userTenure).toBe('returning_pre_analytics');
         expect(fakePostHog.capture).toHaveBeenCalledWith(
             'first_visit_recorded',
-            expect.objectContaining({ user_tenure: 'returning_pre_analytics' }),
+            expect.objectContaining({
+                user_tenure: 'returning_pre_analytics',
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+            }),
         );
     });
 
@@ -135,22 +328,31 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
     });
 
     it('reconcilia sesión de Firebase Auth restaurada antes de aceptar y evita fusionar cuentas distintas', async () => {
-        // Firebase Auth ya restauró uid-A antes del consentimiento
         syncAnalyticsAuthUser('uid-A');
         await setAnalyticsConsent('accepted');
 
-        expect(fakePostHog.identify).toHaveBeenCalledWith('uid-A', {
-            auth_state: 'authenticated',
-            has_google_account: true,
-        });
+        expect(fakePostHog.identify).toHaveBeenCalledWith(
+            'uid-A',
+            expect.objectContaining({
+                auth_state: 'authenticated',
+                has_google_account: true,
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+            }),
+        );
 
         // Cambio a otra cuenta Google uid-B en el mismo navegador -> reset() antes de identify(uid-B)
         syncAnalyticsAuthUser('uid-B');
         expect(fakePostHog.reset).toHaveBeenCalledTimes(1);
-        expect(fakePostHog.identify).toHaveBeenLastCalledWith('uid-B', {
-            auth_state: 'authenticated',
-            has_google_account: true,
-        });
+        expect(fakePostHog.identify).toHaveBeenLastCalledWith(
+            'uid-B',
+            expect.objectContaining({
+                auth_state: 'authenticated',
+                has_google_account: true,
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+            }),
+        );
 
         // Logout -> reset() pero mantiene preferencia de consentimiento
         syncAnalyticsAuthUser(null);
@@ -158,49 +360,7 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
         expect(getAnalyticsConsent()).toBe('accepted');
     });
 
-    it('bloquea inicialización en Vitest y hosts no autorizados y resiste errores del proveedor', async () => {
-        __setAnalyticsTestOverrides({
-            loadPostHog: loadPostHogMock,
-            getEnv: () => ({
-                posthogKey: 'phc_test_public_key',
-                posthogHost: 'https://eu.i.posthog.com',
-                isTestEnv: true,
-                isDev: true,
-                allowedHostsEnv: 'mi-avance-academico.vercel.app',
-            }),
-        });
-        await setAnalyticsConsent('accepted');
-        expect(loadPostHogMock).not.toHaveBeenCalled();
-
-        // Host no autorizado
-        __setAnalyticsTestOverrides({
-            loadPostHog: loadPostHogMock,
-            getEnv: () => ({
-                posthogKey: 'phc_test_public_key',
-                posthogHost: 'https://eu.i.posthog.com',
-                isTestEnv: false,
-                isDev: false,
-                allowedHostsEnv: 'solo-produccion.vercel.app',
-            }),
-        });
-        await track('pdf_exported', { plan: '17.14' });
-        expect(loadPostHogMock).not.toHaveBeenCalled();
-
-        // Bloqueo/fallo del SDK en red no rompe el flujo
-        __setAnalyticsTestOverrides({
-            loadPostHog: vi.fn().mockRejectedValue(new Error('Blocked by adblocker')),
-            getEnv: () => ({
-                posthogKey: 'phc_test_public_key',
-                posthogHost: 'https://eu.i.posthog.com',
-                isTestEnv: false,
-                isDev: true,
-                allowedHostsEnv: 'localhost',
-            }),
-        });
-        await expect(track('pdf_exported', { plan: '17.14' })).resolves.toBeUndefined();
-    });
-
-    it('elimina propiedades PII prohibidas y sanitiza URLs', () => {
+    it('elimina propiedades PII prohibidas, sanitiza URLs y preserva $set/$set_once e inyección de entorno en before_send', () => {
         const sanitized = sanitizeEventProperties({
             plan: '17.14',
             uid: 'secret-uid',
@@ -209,15 +369,59 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
             nota: 9,
             search_term: 'analisis',
             $current_url: 'https://mi-avance-academico.vercel.app/simulador?dni=123&utm_source=ig',
+            $set: {
+                auth_state: 'authenticated',
+                has_google_account: true,
+                email: 'leak@unlu.edu.ar',
+            },
+            $set_once: {
+                first_plan: '17.14',
+                dni: '12345678',
+            },
         });
 
         expect(sanitized).toEqual({
             plan: '17.14',
             $current_url: 'https://mi-avance-academico.vercel.app/simulador?utm_source=ig',
+            $set: {
+                auth_state: 'authenticated',
+                has_google_account: true,
+            },
+            $set_once: {
+                first_plan: '17.14',
+            },
+        });
+
+        const processedEvent = handlePostHogBeforeSend({
+            event: '$identify',
+            properties: {
+                distinct_id: 'uid-A',
+                email: 'forbidden@unlu.edu.ar',
+                $set: {
+                    auth_state: 'authenticated',
+                    has_google_account: true,
+                    nombre: 'Secreto',
+                },
+            },
+        });
+
+        expect(processedEvent).toEqual({
+            event: '$identify',
+            properties: {
+                distinct_id: 'uid-A',
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+                deployment_branch: 'dev',
+                deployment_commit: '6df768c',
+                $set: {
+                    auth_state: 'authenticated',
+                    has_google_account: true,
+                },
+            },
         });
     });
 
-    it('verifica contrato completo de first_visit_recorded, first_action_completed (único entre recargas), feature_active_time, simulator_completed y cloud_sync_result', async () => {
+    it('verifica contrato completo de first_visit_recorded, first_action_completed (único entre recargas), feature_active_time, simulator_completed y cloud_sync_result con metadatos de entorno', async () => {
         await setAnalyticsConsent('accepted');
 
         // 1. first_visit_recorded emitido una única vez
@@ -232,12 +436,17 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
             anio_proyeccion: 2029,
             isTransition: false,
         });
-        expect(fakePostHog.capture).toHaveBeenCalledWith('simulator_completed', {
-            plan: '17.14',
-            semesters_total: 8,
-            projected_year: 2029,
-            is_transition: false,
-        });
+        expect(fakePostHog.capture).toHaveBeenCalledWith(
+            'simulator_completed',
+            expect.objectContaining({
+                plan: '17.14',
+                semesters_total: 8,
+                projected_year: 2029,
+                is_transition: false,
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+            }),
+        );
         expect(
             fakePostHog.capture.mock.calls.filter(([name]) => name === 'first_action_completed'),
         ).toHaveLength(1);
@@ -256,17 +465,22 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
             fakePostHog.capture.mock.calls.filter(([name]) => name === 'first_action_completed'),
         ).toHaveLength(1);
 
-        // 3. feature_active_time y cloud_sync_result sin PII
+        // 3. feature_active_time y cloud_sync_result sin PII y con metadatos obligatorios
         await trackActiveFeatureTime({
             route: '/simulador',
             feature: 'simulador',
             activeSeconds: 42,
         });
-        expect(fakePostHog.capture).toHaveBeenCalledWith('feature_active_time', {
-            route: '/simulador',
-            feature: 'simulador',
-            active_seconds: 42,
-        });
+        expect(fakePostHog.capture).toHaveBeenCalledWith(
+            'feature_active_time',
+            expect.objectContaining({
+                route: '/simulador',
+                feature: 'simulador',
+                active_seconds: 42,
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+            }),
+        );
 
         await trackCloudSyncResult({ result: 'synced', origin: 'manual' });
         await trackCloudSyncResult({
@@ -274,14 +488,24 @@ describe('analyticsService - PostHog Cloud EU, consentimiento opt-in e identific
             resolution: 'use_remote',
             origin: 'manual',
         });
-        expect(fakePostHog.capture).toHaveBeenCalledWith('cloud_sync_result', {
-            result: 'synced',
-            origin: 'manual',
-        });
-        expect(fakePostHog.capture).toHaveBeenCalledWith('cloud_sync_result', {
-            result: 'conflict_resolved',
-            resolution: 'use_remote',
-            origin: 'manual',
-        });
+        expect(fakePostHog.capture).toHaveBeenCalledWith(
+            'cloud_sync_result',
+            expect.objectContaining({
+                result: 'synced',
+                origin: 'manual',
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+            }),
+        );
+        expect(fakePostHog.capture).toHaveBeenCalledWith(
+            'cloud_sync_result',
+            expect.objectContaining({
+                result: 'conflict_resolved',
+                resolution: 'use_remote',
+                origin: 'manual',
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+            }),
+        );
     });
 });

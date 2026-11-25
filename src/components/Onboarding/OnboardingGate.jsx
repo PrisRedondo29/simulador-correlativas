@@ -157,7 +157,6 @@ export default function OnboardingGate({ children }) {
             ) {
                 awaitingCloudLoginRef.current = false;
                 storageRepository.setOnboardingVersionCompleted(CURRENT_ONBOARDING_VERSION);
-        storageRepository.setLastSeenReleaseVersion(CURRENT_RELEASE_VERSION);
                 addToast({
                     title: '¡Bienvenido de vuelta!',
                     description: 'Recuperamos tus materias desde la nube.',
@@ -178,7 +177,6 @@ export default function OnboardingGate({ children }) {
         ) {
             awaitingCloudLoginRef.current = false;
             storageRepository.setOnboardingVersionCompleted(CURRENT_ONBOARDING_VERSION);
-        storageRepository.setLastSeenReleaseVersion(CURRENT_RELEASE_VERSION);
         }
     }, [isAuthenticated, hasExistingData, onboardingVersion]);
 
@@ -200,7 +198,6 @@ export default function OnboardingGate({ children }) {
             if (storageRepository.hasExistingAcademicData()) {
                 awaitingCloudLoginRef.current = false;
                 storageRepository.setOnboardingVersionCompleted(CURRENT_ONBOARDING_VERSION);
-        storageRepository.setLastSeenReleaseVersion(CURRENT_RELEASE_VERSION);
                 addToast({
                     title: '¡Bienvenido de vuelta!',
                     description: 'Recuperamos tus materias desde la nube.',
@@ -241,7 +238,6 @@ export default function OnboardingGate({ children }) {
     const handleSkipExisting = () => {
         saveOnboardingDraft(null);
         storageRepository.setOnboardingVersionCompleted(CURRENT_ONBOARDING_VERSION);
-        storageRepository.setLastSeenReleaseVersion(CURRENT_RELEASE_VERSION);
         addToast({
             title: 'Tip: podés subir tu Analítico PDF',
             description:
