@@ -210,9 +210,11 @@ export function sanitizeEventProperties(props = {}, depth = 0) {
 }
 
 /**
- * Hook `before_send` para `posthog.init`.
- * Sanitiza propiedades del evento (incluyendo `$set`/`$set_once`) y garantiza que todo evento enviado
- * lleve `app_environment` y `app_version` válidos; si el entorno dejó de ser válido, descarta el envío.
+ * Hook `before_send` para `posthog.init` (compatible con `CaptureResult` de `posthog-js@1.454.1`).
+ * Sanitiza `event.properties`, `event.properties.$set`, `event.properties.$set_once` y también los campos
+ * de nivel superior `event.$set` y `event.$set_once` que `posthog.identify()` adjunta en `CaptureResult`.
+ * Garantiza que todo evento enviado conserve sus propiedades técnicas (`token`, `distinct_id`, `$anon_distinct_id`, `uuid`, `timestamp`)
+ * e incluya siempre `app_environment` y `app_version` válidos.
  *
  * @param {any} event
  * @returns {any | null}
@@ -223,13 +225,27 @@ export function handlePostHogBeforeSend(event) {
     if (!envMeta.app_environment) return null;
 
     const sanitizedProps = sanitizeEventProperties(event.properties || {});
-    return {
+    /** @type {Record<string, any>} */
+    const nextEvent = {
         ...event,
         properties: {
             ...sanitizedProps,
             ...envMeta,
         },
     };
+
+    if (event.$set && typeof event.$set === 'object' && !Array.isArray(event.$set)) {
+        nextEvent.$set = {
+            ...sanitizeEventProperties(event.$set, 1),
+            ...envMeta,
+        };
+    }
+
+    if (event.$set_once && typeof event.$set_once === 'object' && !Array.isArray(event.$set_once)) {
+        nextEvent.$set_once = sanitizeEventProperties(event.$set_once, 1);
+    }
+
+    return nextEvent;
 }
 
 function clearPostHogPersistence() {

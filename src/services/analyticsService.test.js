@@ -393,9 +393,14 @@ describe('analyticsService - PostHog Cloud EU, separación de entornos, consenti
         });
 
         const processedEvent = handlePostHogBeforeSend({
+            uuid: '018f0000-0000-7000-8000-000000000001',
             event: '$identify',
+            timestamp: '2026-11-25T15:00:00.000Z',
             properties: {
+                token: 'phc_test_public_key',
                 distinct_id: 'uid-A',
+                $anon_distinct_id: 'anon-uuid-1',
+                $device_id: 'dev-uuid-1',
                 email: 'forbidden@unlu.edu.ar',
                 $set: {
                     auth_state: 'authenticated',
@@ -403,12 +408,27 @@ describe('analyticsService - PostHog Cloud EU, separación de entornos, consenti
                     nombre: 'Secreto',
                 },
             },
+            $set: {
+                auth_state: 'authenticated',
+                has_google_account: true,
+                dni: '40111222',
+                legajo: '123456',
+            },
+            $set_once: {
+                initial_tenure: 'new_to_app',
+                correo: 'secret@unlu.edu.ar',
+            },
         });
 
         expect(processedEvent).toEqual({
+            uuid: '018f0000-0000-7000-8000-000000000001',
             event: '$identify',
+            timestamp: '2026-11-25T15:00:00.000Z',
             properties: {
+                token: 'phc_test_public_key',
                 distinct_id: 'uid-A',
+                $anon_distinct_id: 'anon-uuid-1',
+                $device_id: 'dev-uuid-1',
                 app_environment: 'local',
                 app_version: CURRENT_RELEASE_VERSION,
                 deployment_branch: 'dev',
@@ -417,6 +437,17 @@ describe('analyticsService - PostHog Cloud EU, separación de entornos, consenti
                     auth_state: 'authenticated',
                     has_google_account: true,
                 },
+            },
+            $set: {
+                auth_state: 'authenticated',
+                has_google_account: true,
+                app_environment: 'local',
+                app_version: CURRENT_RELEASE_VERSION,
+                deployment_branch: 'dev',
+                deployment_commit: '6df768c',
+            },
+            $set_once: {
+                initial_tenure: 'new_to_app',
             },
         });
     });

@@ -96,6 +96,8 @@ vi.mock('../Auth/LoginModal', () => ({
 }));
 
 import OnboardingGate from './OnboardingGate';
+import WhatsNewModal from '../Shared/WhatsNewModal';
+import { CURRENT_RELEASE_VERSION } from '../../config/releaseNotes';
 
 const MATERIAS_MOCK = [
     { codigo: '11071', nombre: 'Introducción a la Programación', anio: 1, cuatrimestre: 1, correlativas: [] },
@@ -294,5 +296,103 @@ describe('OnboardingGate - Asistente inicial obligatorio, usuarios existentes y 
 
         expect(screen.getByText('Contenido App')).toBeTruthy();
         expect(storageRepository.getProgreso('17.14')).toEqual({ '11071': 'Aprobado' });
+    });
+
+    it('regresión A-01 (flujo real v1.x con datos locales): al pulsar Omitir conserva todo el progreso y abre WhatsNewModal 2.0.0', () => {
+        storageRepository.setPlanActivo('17.13', { silent: true });
+        storageRepository.setProgreso(
+            '17.13',
+            { '11071': 'Aprobado', '11072': 'Regular' },
+            { silent: true },
+        );
+        storageRepository.setProgresoDetalles(
+            '17.13',
+            { '11071': { notaFinal: 8 } },
+            { silent: true },
+        );
+
+        render(
+            <MemoryRouter initialEntries={['/']}>
+                <PlanProvider>
+                    <OnboardingGate>
+                        <LocationMonitor />
+                        <WhatsNewModal />
+                    </OnboardingGate>
+                </PlanProvider>
+            </MemoryRouter>,
+        );
+
+        expect(screen.queryByRole('dialog')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: /^Omitir$/i }));
+
+        expect(storageRepository.getOnboardingVersionCompleted()).toBe(CURRENT_ONBOARDING_VERSION);
+        expect(storageRepository.getLastSeenReleaseVersion()).toBeNull();
+        expect(storageRepository.getProgreso('17.13')).toEqual({
+            '11071': 'Aprobado',
+            '11072': 'Regular',
+        });
+        expect(storageRepository.getProgresoDetalles('17.13')).toEqual({
+            '11071': { notaFinal: 8 },
+        });
+        expect(screen.getByRole('dialog')).toBeTruthy();
+        expect(screen.getByText(/Versión 2\.0\.0/i)).toBeTruthy();
+    });
+
+    it('regresión A-01 (flujo real v1.x con Google Cloud): al recuperar datos con "Ya tengo cuenta" salta onboarding y muestra WhatsNewModal 2.0.0', async () => {
+        mockSignIn.mockImplementation(async () => {
+            storageRepository.setPlanActivo('17.14');
+            storageRepository.setProgreso('17.14', { '11071': 'Promocionado' });
+            return { uid: 'u-cloud-v1' };
+        });
+
+        render(
+            <MemoryRouter initialEntries={['/']}>
+                <PlanProvider>
+                    <OnboardingGate>
+                        <LocationMonitor />
+                        <WhatsNewModal />
+                    </OnboardingGate>
+                </PlanProvider>
+            </MemoryRouter>,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: /Ya tengo cuenta/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Confirmar Google Mock/i }));
+
+        await waitFor(() => {
+            expect(storageRepository.getOnboardingVersionCompleted()).toBe(
+                CURRENT_ONBOARDING_VERSION,
+            );
+        });
+        expect(storageRepository.getLastSeenReleaseVersion()).toBeNull();
+        expect(storageRepository.getProgreso('17.14')).toEqual({ '11071': 'Promocionado' });
+        expect(screen.getByRole('dialog')).toBeTruthy();
+        expect(screen.getByText(/Versión 2\.0\.0/i)).toBeTruthy();
+    });
+
+    it('regresión A-01 (usuario genuinamente nuevo): al completar el onboarding manual marca CURRENT_RELEASE_VERSION y NO abre WhatsNewModal', async () => {
+        render(
+            <MemoryRouter initialEntries={['/']}>
+                <PlanProvider>
+                    <OnboardingGate>
+                        <LocationMonitor />
+                        <WhatsNewModal />
+                    </OnboardingGate>
+                </PlanProvider>
+            </MemoryRouter>,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: /Ingresé en 2024 o después/i }));
+
+        await waitFor(() => {
+            expect(screen.getByText(/Marcá tus materias en una sola pasada/i)).toBeTruthy();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: /Soy ingresante \(0 materias\)/i }));
+
+        expect(storageRepository.getOnboardingVersionCompleted()).toBe(CURRENT_ONBOARDING_VERSION);
+        expect(storageRepository.getLastSeenReleaseVersion()).toBe(CURRENT_RELEASE_VERSION);
+        expect(screen.getByText('Contenido App')).toBeTruthy();
+        expect(screen.queryByRole('dialog')).toBeNull();
     });
 });

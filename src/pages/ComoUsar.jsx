@@ -30,6 +30,16 @@ export default function ComoUsar() {
                     <p className="text-[#64748B] dark:text-[#94A3B8] text-sm sm:text-base max-w-2xl mx-auto leading-relaxed">
                         Todo lo que necesitás saber para registrar tu avance y proyectar tus cuatrimestres sin complicaciones.
                     </p>
+                    <div className="pt-1 flex justify-center">
+                        <Button
+                            size="sm"
+                            variant="flat"
+                            onPress={() => navigate('/novedades')}
+                            className="bg-[#ECFDF5] dark:bg-[#102A20] text-[#005A36] dark:text-[#6EE7B7] border border-[#A7F3D0] dark:border-[#1E4D38] font-semibold text-xs rounded-xl"
+                        >
+                            Ver novedades de la versión 2.0.0
+                        </Button>
+                    </div>
                 </header>
 
                 <QuickStartStepper />
@@ -169,13 +179,31 @@ export default function ComoUsar() {
                             ctaLabel="Ir al Simulador"
                             features={[
                                 'Proyectá qué materias cursar en cada cuatrimestre sin alterar tu avance real.',
+                                'Importá tu progreso incluyendo las materias que estás Cursando en el cuatrimestre actual.',
                                 'Desbloquea automáticamente nuevas asignaturas según tus correlativas.',
-                                'Elegí entre vista Malla, Grafo interactivo o Lista.',
-                                'Llevá un historial por cuatrimestre y descargá tu cronograma en PDF.',
+                                'Elegí entre vista Malla, Grafo interactivo o Lista y descargá tu cronograma en PDF.',
                             ]}
                             proTip={{
                                 title: 'Dato clave',
                                 description: 'El simulador trabaja en un entorno separado de Mis Materias para que puedas probar distintos escenarios con tranquilidad.',
+                            }}
+                        />
+
+                        <FeatureGuideCard
+                            icon="fa-chart-column"
+                            title="Estadísticas Académicas"
+                            subtitle="Promedio con y sin aplazos, evolución por cuatrimestre y efectividad en finales"
+                            accentColor="emerald"
+                            navigateTo="/estadisticas"
+                            ctaLabel="Ir a Estadísticas"
+                            features={[
+                                'Consultá tu promedio general con y sin aplazos actualizado según las notas cargadas o importadas desde SAWeb.',
+                                'Visualizá el histograma de distribución de notas y la evolución de materias rendidas por cuatrimestre.',
+                                'Analizá tu efectividad en exámenes finales, intentos utilizados y desglose completo materia por materia.',
+                            ]}
+                            proTip={{
+                                title: 'Cómo completar tus notas',
+                                description: 'Podés importar tu Certificado Analítico PDF desde SAWeb en Mis Materias o cargar tus calificaciones manualmente desde el detalle de cada asignatura.',
                             }}
                         />
 
