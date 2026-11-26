@@ -1,30 +1,75 @@
 /**
  * analyticsService.js
- * Fachada centralizada para Product Analytics 2.0 (PostHog Cloud EU).
+ * Fachada centralizada para Product Analytics 2.0 (PostHog Cloud).
  * Ningún componente debe importar `posthog-js` directamente.
  *
  * Garantías:
  *  - Opt-in explícito (`unlu_analytics_consent:v1`): cero captura y cero persistencia antes de aceptar.
  *  - Separación explícita y fail-safe por entorno (`VITE_ANALYTICS_ENVIRONMENT`: `local | preview | production`).
  *  - Exclusión estricta de Vitest / `MODE === 'test'` y hosts que no coincidan con el entorno declarado.
- *  - Metadatos obligatorios en todos los eventos (`app_environment`, `app_version`).
- *  - Autocapture, Session Replay, Heatmaps y Web Vitals previos desactivados.
- *  - Zero-PII: sanitización mediante `before_send` (preservando `$set`/`$set_once`), URLs y parámetros UTM.
+ *  - Sincronización determinística de identidad y `auth_state` (PH-02): difiere la captura inicial mientras
+ *    Firebase Auth resuelve la sesión persistida para evitar eventos con `$is_identified: true` y `auth_state: 'anonymous'`.
+ *  - Sanitización centralizada de URLs, rutas y referrers (PH-05) en `before_send`
+ *    (incluyendo `$set` y `$set_once` a nivel superior y en `properties`).
  *  - Resiliencia total: si PostHog falla o es bloqueado, la app continúa intacta.
  */
 
-import storageRepository from './storageRepository';
+import storageRepository, { STORAGE_KEYS } from './storageRepository';
 import { CURRENT_RELEASE_VERSION } from '../config/releaseNotes';
+import { getRouteSeo } from '../config/routeSeo';
 import {
+    ATTRIBUTION_STORAGE_KEY,
+    UTM_KEYS,
     getTrafficAttributionParams,
+    sanitizeAnalyticsPath,
+    sanitizeAnalyticsReferrer,
     sanitizeAnalyticsUrl,
+    sanitizeReferringDomain,
+    sanitizeUtmValue,
     validateAnalyticsEnvironmentConfig,
 } from '../utils/analyticsAttribution';
 
-export const DEFAULT_POSTHOG_HOST = 'https://eu.i.posthog.com';
+export const DEFAULT_POSTHOG_HOST = 'https://us.i.posthog.com';
 
 const MAX_PROP_STRING_LENGTH = 100;
 const PRESERVED_NESTED_OBJECT_KEYS = new Set(['$set', '$set_once']);
+
+const NAVIGATION_SANITIZERS = new Map([
+    ['current_url', sanitizeAnalyticsUrl],
+    ['url', sanitizeAnalyticsUrl],
+    ['navigationurl', sanitizeAnalyticsUrl],
+    ['referrer', sanitizeAnalyticsReferrer],
+    ['referrer_url', sanitizeAnalyticsReferrer],
+    ['host', sanitizeReferringDomain],
+    ['referring_domain', sanitizeReferringDomain],
+    ['referrer_host', sanitizeReferringDomain],
+    ['pathname', sanitizeAnalyticsPath],
+    ['page_path', sanitizeAnalyticsPath],
+    ['route', sanitizeAnalyticsPath],
+    ...UTM_KEYS.map((key) => /** @type {const} */ ([key, sanitizeUtmValue])),
+]);
+const UNNEEDED_ATTRIBUTION_KEYS = new Set([
+    'ph_keyword', 'search_term', 'gclid', 'gclsrc', 'dclid', 'gbraid', 'wbraid', 'fbclid',
+    'msclkid', 'twclid', 'li_fat_id', 'igshid', 'ttclid', 'rdt_cid', 'epik', 'qclid',
+    'sccid', 'sscid', 'oppref', 'bfcid', 'irclid', '_kx', 'gad_source', 'mc_cid', 'fbc', 'fbp',
+]);
+const WEB_VITALS_FIELDS = [
+    'id', 'name', 'value', 'delta', 'rating', 'navigationType', 'navigationURL', '$current_url',
+    'timestamp', '$session_id', '$window_id',
+];
+const WEB_VITALS_EVENT_KEY = /^\$web_vitals_(LCP|CLS|FCP|INP)_event$/;
+const ANALYTICS_ERROR_CODES = new Set([
+    'app/warning', 'js/unhandled', 'ui/error-boundary',
+    'sync/failed', 'sync/adopt-failed', 'sync/observer-failed', 'sync/upload-failed',
+    'sync/load-failed', 'sync/offline', 'sync/unauthenticated', 'sync/account-mismatch',
+    'sync/invalid-uid', 'sync/payload-too-large',
+    'account/delete-firestore-failed', 'account/delete-auth-failed',
+    'auth/popup-blocked', 'auth/network-request-failed', 'auth/too-many-requests',
+    'auth/internal-error', 'auth/user-disabled', 'auth/account-exists-with-different-credential',
+    'auth/requires-recent-login', 'auth/user-mismatch', 'auth/user-not-found',
+    'permission-denied', 'unavailable', 'not-found', 'already-exists', 'resource-exhausted',
+]);
+
 const FORBIDDEN_PII_KEYS = new Set([
     'uid',
     'email',
@@ -38,26 +83,43 @@ const FORBIDDEN_PII_KEYS = new Set([
     'notas',
     'calificacion',
     'password',
-    'search_term',
+    'token_auth',
+    'id_token',
+    'access_token',
+    'refresh_token',
     'materias_codigos',
+    'materia_codigo',
+    'materia_nombre',
+    'codigo_materia',
+    'codigomateria',
     'raw_text',
     'file_name',
+    'alias',
+    'mensaje',
 ]);
 
 /** @type {any} */
 let posthogClient = null;
 /** @type {Promise<any> | null} */
 let posthogInitPromise = null;
-/** @type {string | null} */
-let currentAuthUid = null;
+/** @type {string | null | undefined} */
+let currentAuthUid = undefined;
 /** @type {string | null} */
 let lastIdentifiedUid = null;
+/** @type {boolean} */
+let analyticsActive = false;
+let consentGeneration = 0;
+/** @type {Array<(client: any) => void>} */
+let pendingEvents = [];
 /** @type {string | null} */
 let currentRoutePath = null;
 /** @type {string | null} */
-let currentRouteTitle = null;
+let lastQueuedPageview = null;
+/** @type {{id: string, path: string} | null} */
+let lastCapturedPageview = null;
 /** @type {string | null} */
-let lastPageviewPath = null;
+let userTenure = null;
+let consentStartedAt = 0;
 /** @type {boolean} */
 let firstValueEmittedInSession = false;
 
@@ -76,13 +138,19 @@ export function __setAnalyticsTestOverrides(overrides) {
  * Reinicia el estado en memoria de la fachada (solo para tests unitarios).
  */
 export function __resetAnalyticsStateForTests() {
+    window.removeEventListener('storage', handleConsentStorage);
     posthogClient = null;
     posthogInitPromise = null;
-    currentAuthUid = null;
+    currentAuthUid = undefined;
     lastIdentifiedUid = null;
+    analyticsActive = false;
+    consentGeneration += 1;
+    pendingEvents = [];
     currentRoutePath = null;
-    currentRouteTitle = null;
-    lastPageviewPath = null;
+    lastQueuedPageview = null;
+    lastCapturedPageview = null;
+    userTenure = null;
+    consentStartedAt = 0;
     firstValueEmittedInSession = false;
 }
 
@@ -154,6 +222,10 @@ export function getAnalyticsEnvironmentMetadata() {
     return metadata;
 }
 
+function getCurrentAuthStateLabel() {
+    return currentAuthUid ? 'authenticated' : 'anonymous';
+}
+
 function canRunAnalytics() {
     if (typeof window === 'undefined') return false;
     if (storageRepository.getAnalyticsConsent() !== 'accepted') return false;
@@ -167,7 +239,8 @@ function canRunAnalytics() {
 
 /**
  * Sanitiza propiedades de eventos y propiedades automáticas de PostHog para impedir filtración de PII.
- * Preserva y sanitiza recursivamente sub-objetos de propiedades de persona (`$set` y `$set_once`).
+ * Preserva y sanitiza recursivamente sub-objetos de propiedades de persona (`$set` y `$set_once`),
+ * y aplica sanitización específica a todas las variantes de URL, ruta y referrer (PH-05).
  *
  * @param {Record<string, any>} props
  * @param {number} [depth]
@@ -180,11 +253,19 @@ export function sanitizeEventProperties(props = {}, depth = 0) {
 
     for (const [key, value] of Object.entries(props)) {
         if (value === undefined) continue;
-        if (FORBIDDEN_PII_KEYS.has(key.toLowerCase())) continue;
+        const metadataKey = key.toLowerCase().replace(/^\$?(?:initial_|session_entry_|prev_pageview_)?/, '');
+        if (FORBIDDEN_PII_KEYS.has(metadataKey) || UNNEEDED_ATTRIBUTION_KEYS.has(metadataKey)) continue;
 
-        if (key === '$current_url' || key === '$referrer' || key === 'referrer_url') {
-            const safeUrl = sanitizeAnalyticsUrl(typeof value === 'string' ? value : null);
-            if (safeUrl) clean[key] = safeUrl;
+        const sanitizeNavigationValue = NAVIGATION_SANITIZERS.get(metadataKey);
+        if (sanitizeNavigationValue) {
+            const safeValue = sanitizeNavigationValue(value);
+            if (safeValue) clean[key] = safeValue;
+            continue;
+        }
+
+        if (depth === 0 && WEB_VITALS_EVENT_KEY.test(key) && value && typeof value === 'object') {
+            const metric = Object.fromEntries(WEB_VITALS_FIELDS.map((field) => [field, value[field]]));
+            clean[key] = sanitizeEventProperties(metric, 1);
             continue;
         }
 
@@ -201,7 +282,7 @@ export function sanitizeEventProperties(props = {}, depth = 0) {
 
         if (typeof value === 'string') {
             clean[key] = value.slice(0, MAX_PROP_STRING_LENGTH);
-        } else if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
+        } else if (Number.isFinite(value) || typeof value === 'boolean' || value === null) {
             clean[key] = value;
         }
     }
@@ -214,23 +295,57 @@ export function sanitizeEventProperties(props = {}, depth = 0) {
  * Sanitiza `event.properties`, `event.properties.$set`, `event.properties.$set_once` y también los campos
  * de nivel superior `event.$set` y `event.$set_once` que `posthog.identify()` adjunta en `CaptureResult`.
  * Garantiza que todo evento enviado conserve sus propiedades técnicas (`token`, `distinct_id`, `$anon_distinct_id`, `uuid`, `timestamp`)
- * e incluya siempre `app_environment` y `app_version` válidos.
+ * e incluya siempre `app_environment`, `app_version` y un `auth_state` coherente con el estado de sesión (PH-02).
  *
  * @param {any} event
  * @returns {any | null}
  */
 export function handlePostHogBeforeSend(event) {
-    if (!event || typeof event !== 'object') return null;
-    const envMeta = getAnalyticsEnvironmentMetadata();
-    if (!envMeta.app_environment) return null;
+    if (!event?.properties || !canRunAnalytics() || currentAuthUid === undefined || !userTenure) {
+        return null;
+    }
+    const { distinct_id: distinctId, $user_id: userId, $is_identified: identified } = event.properties;
+    const identityMatches = currentAuthUid
+        ? identified === true && distinctId === currentAuthUid && userId === currentAuthUid
+        : identified === false && !userId;
+    if (!identityMatches) return null;
 
+    const envMeta = getAnalyticsEnvironmentMetadata();
+    const authState = getCurrentAuthStateLabel();
     const sanitizedProps = sanitizeEventProperties(event.properties || {});
+    if (event.event === '$pageview' && typeof sanitizedProps.$pageview_id === 'string' &&
+        typeof sanitizedProps.page_path === 'string') {
+        // El SDK toma la ruta previa de window.location en el momento de capturar.
+        if (lastCapturedPageview && sanitizedProps.$prev_pageview_id === lastCapturedPageview.id) {
+            sanitizedProps.$prev_pageview_pathname = lastCapturedPageview.path;
+        }
+        lastCapturedPageview = { id: sanitizedProps.$pageview_id, path: sanitizedProps.page_path };
+    }
+    if (event.event === '$web_vitals') {
+        let hasMetrics = false;
+        for (const metric of ['LCP', 'CLS', 'FCP', 'INP']) {
+            const eventKey = `$web_vitals_${metric}_event`;
+            const valueKey = `$web_vitals_${metric}_value`;
+            const measurement = sanitizedProps[eventKey];
+            if (!measurement || !Number.isFinite(measurement.timestamp) ||
+                measurement.timestamp < consentStartedAt || typeof measurement.$session_id !== 'string' ||
+                measurement.$session_id !== sanitizedProps.$session_id) {
+                delete sanitizedProps[eventKey];
+                delete sanitizedProps[valueKey];
+                continue;
+            }
+            hasMetrics ||= Number.isFinite(sanitizedProps[valueKey]);
+        }
+        if (!hasMetrics) return null;
+    }
     /** @type {Record<string, any>} */
     const nextEvent = {
         ...event,
         properties: {
             ...sanitizedProps,
             ...envMeta,
+            auth_state: authState,
+            user_tenure: userTenure,
         },
     };
 
@@ -238,6 +353,7 @@ export function handlePostHogBeforeSend(event) {
         nextEvent.$set = {
             ...sanitizeEventProperties(event.$set, 1),
             ...envMeta,
+            auth_state: authState,
         };
     }
 
@@ -249,16 +365,17 @@ export function handlePostHogBeforeSend(event) {
 }
 
 function clearPostHogPersistence() {
-    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (typeof window === 'undefined') return;
     try {
-        const keysToRemove = [];
-        for (let i = 0; i < window.localStorage.length; i += 1) {
-            const key = window.localStorage.key(i);
-            if (key && key.startsWith('ph_')) {
-                keysToRemove.push(key);
+        const key = getEnvValues().posthogKey;
+        if (key) {
+            const persistenceKey = `ph_${key}_posthog`;
+            window.localStorage.removeItem(persistenceKey);
+            for (const suffix of ['', '_window_id', '_primary_window_exists']) {
+                window.sessionStorage.removeItem(persistenceKey + suffix);
             }
         }
-        keysToRemove.forEach((key) => window.localStorage.removeItem(key));
+        window.sessionStorage.removeItem(ATTRIBUTION_STORAGE_KEY);
     } catch {
         // Ignorar errores de storage restringido
     }
@@ -269,7 +386,7 @@ function clearPostHogPersistence() {
  * Resuelve la antigüedad del usuario distinguiendo uso histórico previo a PostHog.
  * @returns {{ userTenure: 'new_to_app' | 'returning_pre_analytics' | 'returning_posthog' | 'unknown', isFirstAnalyticsSession: boolean, firstSeenAt: string }}
  */
-function resolveAndPersistFirstSeen() {
+function resolveFirstSeen() {
     const existing = storageRepository.getAnalyticsFirstSeen();
     if (existing) {
         return {
@@ -288,262 +405,267 @@ function resolveAndPersistFirstSeen() {
         userTenure = 'new_to_app';
     }
 
-    const nowIso = new Date().toISOString();
-    storageRepository.setAnalyticsFirstSeen({
-        firstSeenAt: nowIso,
-        userTenure,
-    });
-
     return {
         userTenure,
         isFirstAnalyticsSession: true,
-        firstSeenAt: nowIso,
+        firstSeenAt: new Date().toISOString(),
     };
 }
 
 function applyIdentityOnClient(client) {
-    if (!client) return;
-    try {
-        if (currentAuthUid) {
-            if (lastIdentifiedUid && lastIdentifiedUid !== currentAuthUid) {
-                client.reset?.();
-            }
-            if (lastIdentifiedUid !== currentAuthUid) {
-                client.identify?.(currentAuthUid, {
-                    auth_state: 'authenticated',
-                    has_google_account: true,
-                    ...getAnalyticsEnvironmentMetadata(),
-                });
-                lastIdentifiedUid = currentAuthUid;
-            }
-        } else if (lastIdentifiedUid) {
-            client.reset?.();
-            lastIdentifiedUid = null;
-        }
-    } catch {
-        // Ignorar fallos del proveedor
+    const sdkUid = client.get_property('$user_id');
+    const distinctId = client.get_distinct_id();
+    // `_isIdentified` also detects older persisted SDK state without a $user_id.
+    const wasIdentified = Boolean(sdkUid || lastIdentifiedUid || client._isIdentified?.());
+
+    if (wasIdentified && (!currentAuthUid || distinctId !== currentAuthUid)) {
+        client.reset(true);
+        lastIdentifiedUid = null;
+    }
+
+    if (currentAuthUid && lastIdentifiedUid !== currentAuthUid) {
+        client.identify(currentAuthUid, {
+            auth_state: 'authenticated',
+            has_google_account: true,
+            ...getAnalyticsEnvironmentMetadata(),
+        });
+        lastIdentifiedUid = currentAuthUid;
     }
 }
 
 async function ensurePostHogInitialized() {
     if (!canRunAnalytics()) return null;
-    if (posthogClient) return posthogClient;
+    if (analyticsActive) return posthogClient;
+    window.addEventListener('storage', handleConsentStorage);
+    if (currentAuthUid === undefined) return null;
     if (posthogInitPromise) return posthogInitPromise;
 
+    const generation = consentGeneration;
     const env = getEnvValues();
-    posthogInitPromise = (async () => {
+    posthogInitPromise = Promise.resolve().then(async () => {
         try {
-            const mod = testOverrides?.loadPostHog
-                ? await testOverrides.loadPostHog()
-                : await import('posthog-js');
-            const client = mod?.default ?? mod;
-            if (!client || typeof client.init !== 'function') return null;
+            if (!posthogClient) {
+                const mod = testOverrides?.loadPostHog
+                    ? await testOverrides.loadPostHog()
+                    : await import('posthog-js');
+                if (generation !== consentGeneration || !canRunAnalytics()) return null;
+                const sdk = mod?.default ?? mod;
+                if (!sdk || typeof sdk.init !== 'function') return null;
 
-            client.init(env.posthogKey, {
-                api_host: env.posthogHost || DEFAULT_POSTHOG_HOST,
-                autocapture: false,
-                disable_session_recording: true,
-                enable_heatmaps: false,
-                capture_pageview: false,
-                capture_pageleave: false,
-                capture_dead_clicks: false,
-                capture_performance: false,
-                persistence: 'localStorage',
-                person_profiles: 'identified_only',
-                before_send: handlePostHogBeforeSend,
-            });
+                posthogClient = sdk.init(env.posthogKey, {
+                    api_host: env.posthogHost || DEFAULT_POSTHOG_HOST,
+                    debug: false,
+                    autocapture: false,
+                    disable_session_recording: true,
+                    enable_heatmaps: false,
+                    capture_exceptions: false,
+                    capture_pageview: false,
+                    capture_pageleave: false,
+                    capture_dead_clicks: false,
+                    capture_performance: { network_timing: false, web_vitals_attribution: false },
+                    advanced_disable_feature_flags: true,
+                    disable_surveys: true,
+                    disable_product_tours: true,
+                    disable_conversations: true,
+                    disable_capture_url_hashes: true,
+                    mask_personal_data_properties: true,
+                    custom_personal_data_properties: [
+                        ...FORBIDDEN_PII_KEYS, 'token', 'code', 'state', 'q',
+                    ],
+                    persistence: 'localStorage',
+                    opt_out_persistence_by_default: true,
+                    person_profiles: 'identified_only',
+                    before_send: handlePostHogBeforeSend,
+                }) ?? sdk;
+            }
+            if (generation !== consentGeneration || !canRunAnalytics()) return null;
 
-            if (storageRepository.getAnalyticsConsent() !== 'accepted') {
-                client.opt_out_capturing?.();
-                client.reset?.();
-                return null;
+            const client = posthogClient;
+            if (client.has_opted_out_capturing()) {
+                client.opt_in_capturing({ captureEventName: false });
             }
 
-            posthogClient = client;
-
-            const envMeta = getAnalyticsEnvironmentMetadata();
-            const { userTenure, isFirstAnalyticsSession } = resolveAndPersistFirstSeen();
-            client.register?.({
-                ...envMeta,
-                user_tenure: userTenure,
-                auth_state: currentAuthUid ? 'authenticated' : 'anonymous',
-            });
-
+            const firstSeen = resolveFirstSeen();
+            userTenure = firstSeen.userTenure;
+            consentStartedAt = Date.now();
             applyIdentityOnClient(client);
+            analyticsActive = true;
 
-            if (isFirstAnalyticsSession) {
-                client.capture?.(
-                    'first_visit_recorded',
-                    sanitizeEventProperties({
-                        user_tenure: userTenure,
-                        ...getTrafficAttributionParams(),
-                        ...envMeta,
-                    }),
-                );
+            if (firstSeen.isFirstAnalyticsSession) {
+                storageRepository.setAnalyticsFirstSeen({ firstSeenAt: firstSeen.firstSeenAt, userTenure });
+                capture(client, 'first_visit_recorded', getTrafficAttributionParams());
             }
-
             return client;
         } catch {
             return null;
         } finally {
-            posthogInitPromise = null;
+            if (generation === consentGeneration) posthogInitPromise = null;
         }
-    })();
+    });
 
     return posthogInitPromise;
 }
 
-/**
- * Devuelve la preferencia de consentimiento vigente.
- * @returns {'pending' | 'accepted' | 'rejected'}
- */
+async function flushPendingEvents() {
+    const generation = consentGeneration;
+    const client = await ensurePostHogInitialized();
+    if (!client || generation !== consentGeneration || !canRunAnalytics()) return;
+
+    const queue = pendingEvents;
+    pendingEvents = [];
+    for (const emit of queue) {
+        try {
+            emit(client);
+        } catch {
+            // Un fallo de analítica no interrumpe la aplicación ni el resto de la cola.
+        }
+    }
+}
+
+function enqueueCapture(emit) {
+    if (!canRunAnalytics()) return Promise.resolve();
+    // Conserva la primera navegación sin acumular actividad ilimitada si Auth se demora.
+    if (pendingEvents.length < 50) pendingEvents.push(emit);
+    return flushPendingEvents();
+}
+
+/** @returns {'pending' | 'accepted' | 'rejected'} */
 export function getAnalyticsConsent() {
     return storageRepository.getAnalyticsConsent();
 }
 
-/**
- * Actualiza el consentimiento de analítica (opt-in explícito).
- * Independiente de `posthog.reset()`.
- *
- * @param {'accepted' | 'rejected'} status
- * @returns {Promise<void>}
- */
+function stopAnalytics() {
+    consentGeneration += 1;
+    posthogInitPromise = null;
+    analyticsActive = false;
+    userTenure = null;
+    consentStartedAt = 0;
+    lastIdentifiedUid = null;
+    lastQueuedPageview = null;
+    lastCapturedPageview = null;
+    firstValueEmittedInSession = false;
+    pendingEvents = [];
+    try {
+        posthogClient?.reset(true);
+    } catch {
+        // La desactivación debe intentarse incluso si falla el reinicio.
+    }
+    try {
+        posthogClient?.opt_out_capturing();
+    } catch {
+        // Se limpia el almacenamiento aunque falle el proveedor.
+    } finally {
+        clearPostHogPersistence();
+    }
+}
+
+function handleConsentStorage(event) {
+    if ((event.key === STORAGE_KEYS.ANALYTICS_CONSENT && event.newValue !== 'accepted') ||
+        (event.key === null && getAnalyticsConsent() !== 'accepted')) {
+        stopAnalytics();
+    }
+}
+
+/** @param {'accepted' | 'rejected'} status */
 export async function setAnalyticsConsent(status) {
     if (status !== 'accepted' && status !== 'rejected') return;
     storageRepository.setAnalyticsConsent(status);
 
     if (status === 'rejected') {
-        try {
-            if (posthogClient) {
-                posthogClient.opt_out_capturing?.();
-                posthogClient.reset?.();
-            }
-        } catch {
-            // Ignorar fallos de opt-out
-        } finally {
-            posthogClient = null;
-            lastIdentifiedUid = null;
-            lastPageviewPath = null;
-            clearPostHogPersistence();
-        }
+        stopAnalytics();
         return;
     }
 
-    const client = await ensurePostHogInitialized();
-    if (client && currentRoutePath && lastPageviewPath !== currentRoutePath) {
-        emitPageview(client, currentRoutePath, currentRouteTitle || '');
+    if (currentRoutePath && lastQueuedPageview === null) {
+        await trackPageView({ path: currentRoutePath });
+    } else {
+        await flushPendingEvents();
     }
 }
 
 /**
- * Reconcilia el estado de sesión de Firebase Auth con PostHog.
- * Funciona tanto si Auth se restaura antes de inicializar PostHog como después.
- *
- * @param {string | null | undefined} uid
+ * Firebase confirma una sesión o confirma que el visitante es anónimo.
+ * Hasta esa confirmación, undefined representa autenticación pendiente.
+ * @param {string | null} uid
  */
 export function syncAnalyticsAuthUser(uid) {
-    currentAuthUid = uid || null;
-    if (!posthogClient || storageRepository.getAnalyticsConsent() !== 'accepted') {
-        return;
-    }
-    posthogClient.register?.({
-        ...getAnalyticsEnvironmentMetadata(),
-        auth_state: currentAuthUid ? 'authenticated' : 'anonymous',
-    });
-    applyIdentityOnClient(posthogClient);
-}
-
-function emitPageview(client, path, title) {
-    if (!client || !path) return;
-    if (lastPageviewPath === path) return;
-    lastPageviewPath = path;
-
-    const attribution = getTrafficAttributionParams();
-    const envMeta = getAnalyticsEnvironmentMetadata();
-    client.capture?.(
-        '$pageview',
-        sanitizeEventProperties({
-            page_path: path,
-            page_title: title,
-            $current_url:
-                typeof window !== 'undefined' && window.location?.href
-                    ? sanitizeAnalyticsUrl(window.location.href)
-                    : path,
-            ...attribution,
-            ...envMeta,
-        }),
-    );
-}
-
-/**
- * Emite un evento deliberado en PostHog respetando consentimiento, entorno y Zero-PII.
- * @param {string} eventName
- * @param {Record<string, any>} [params]
- */
-export const track = async (eventName, params = {}) => {
-    try {
-        if (!canRunAnalytics()) return;
-        const client = await ensurePostHogInitialized();
-        if (!client) return;
-
-        const envMeta = getAnalyticsEnvironmentMetadata();
-        client.capture?.(
-            eventName,
-            sanitizeEventProperties({
-                ...params,
-                ...envMeta,
-            }),
-        );
-    } catch {
-        // Silencioso si el navegador o ad-blocker bloquea el envío
-    }
-};
-
-/**
- * Registra vista de página controlada desde React Router sin duplicados.
- * @param {{ path: string, title?: string }} params
- */
-export const trackPageView = async ({ path, title = '' }) => {
-    currentRoutePath = path;
-    currentRouteTitle = title;
-    try {
-        if (!canRunAnalytics()) return;
-        const client = await ensurePostHogInitialized();
-        if (!client) return;
-        emitPageview(client, path, title);
-    } catch {
-        // Silencioso
-    }
-};
-
-/**
- * Registra la primera acción útil del usuario una única vez por navegador/sesión.
- * @param {string} actionName
- */
-export const trackFirstUsefulAction = async (actionName) => {
-    if (firstValueEmittedInSession) return;
+    if (currentAuthUid === uid) return;
+    currentAuthUid = uid;
     if (!canRunAnalytics()) return;
-    const firstSeen = storageRepository.getAnalyticsFirstSeen();
-    if (firstSeen?.firstActionAt) {
-        firstValueEmittedInSession = true;
-        return;
-    }
 
-    firstValueEmittedInSession = true;
-    let elapsedSec = 0;
-    if (firstSeen?.firstSeenAt) {
-        const diffMs = Date.now() - Date.parse(firstSeen.firstSeenAt);
-        if (Number.isFinite(diffMs) && diffMs >= 0) {
-            elapsedSec = Math.round(diffMs / 1000);
-        }
-        storageRepository.setAnalyticsFirstSeen({
-            ...firstSeen,
-            firstActionAt: new Date().toISOString(),
-        });
+    try {
+        if (analyticsActive) applyIdentityOnClient(posthogClient);
+        void flushPendingEvents();
+    } catch {
+        // before_send descarta eventos si el SDK y Firebase quedaron desalineados.
     }
-    await track('first_action_completed', {
-        action_name: actionName,
-        time_to_first_action_sec: elapsedSec,
+}
+
+function capture(client, eventName, params) {
+    client.capture(eventName, {
+        ...params,
+        ...getAnalyticsEnvironmentMetadata(),
+        auth_state: getCurrentAuthStateLabel(),
+        user_tenure: userTenure,
+    });
+}
+
+const track = (eventName, params) => {
+    const authUid = currentAuthUid;
+    return enqueueCapture((client) => {
+        if (authUid === undefined || authUid === currentAuthUid) {
+            capture(client, eventName, sanitizeEventProperties(params));
+        }
+    });
+};
+
+/**
+ * Conserva los datos de la navegación cuando ocurre, aunque el SDK todavía esté cargando.
+ * @param {{ path: string }} params
+ */
+export const trackPageView = ({ path }) => {
+    const safePath = sanitizeAnalyticsPath(path) || '/404';
+    currentRoutePath = safePath;
+    if (!canRunAnalytics()) return Promise.resolve();
+    if (lastQueuedPageview === safePath) return flushPendingEvents();
+    if (pendingEvents.length >= 50) return Promise.resolve();
+
+    const url = new URL(window.location.href);
+    const search = sanitizeAnalyticsPath(url.pathname) === safePath ? url.search : '';
+    const safeUrl = sanitizeAnalyticsUrl(`${url.origin}${safePath}${search}`);
+    const seo = getRouteSeo(safePath);
+    lastQueuedPageview = safePath;
+    const attribution = getTrafficAttributionParams({ search });
+    return enqueueCapture((client) => capture(client, '$pageview', {
+        ...attribution,
+        page_path: safePath,
+        page_title: seo.title,
+        $current_url: safeUrl,
+        $pathname: safePath,
+        title: seo.documentTitle,
+    }));
+};
+
+/** @param {'onboarding_completed' | 'simulator_completed' | 'saweb_import_completed' | 'agenda_action_completed'} actionName */
+const trackFirstUsefulAction = (actionName) => {
+    if (firstValueEmittedInSession) return;
+    const authUid = currentAuthUid;
+    return enqueueCapture((client) => {
+        if (firstValueEmittedInSession || (authUid !== undefined && authUid !== currentAuthUid)) return;
+        firstValueEmittedInSession = true;
+        const firstSeen = storageRepository.getAnalyticsFirstSeen();
+        if (firstSeen?.firstActionAt) return;
+
+        const now = Date.now();
+        const elapsedMs = firstSeen ? now - Date.parse(firstSeen.firstSeenAt) : 0;
+        const elapsedSec = Number.isFinite(elapsedMs) ? Math.max(0, Math.round(elapsedMs / 1000)) : 0;
+        capture(client, 'first_action_completed', {
+            action_name: actionName,
+            time_to_first_action_sec: elapsedSec,
+        });
+        if (firstSeen) {
+            storageRepository.setAnalyticsFirstSeen({ ...firstSeen, firstActionAt: new Date(now).toISOString() });
+        }
     });
 };
 
@@ -564,10 +686,10 @@ export const trackAccountDeleted = () => {
     return track('auth_session_changed', { action: 'account_deleted' });
 };
 
-export const trackCambioMateria = ({ plan, estadoNuevo }) =>
+export const trackCambioMateria = ({ plan, estadoNuevo, actionType = 'manual_toggle' }) =>
     track('subject_progress_updated', {
         plan,
-        action_type: 'manual_toggle',
+        action_type: actionType,
         state_bucket: estadoNuevo,
     });
 
@@ -581,13 +703,13 @@ export const trackTutorial = ({ action, stepIndex, stepTitle }) =>
         step_title: stepTitle,
     });
 
-export const trackErrorGA = ({ code, message, fatal = false, route = null, scope = null }) =>
+/** @param {{ code?: string, fatal?: boolean, route?: string, scope?: 'app' | 'page' }} params */
+export const trackErrorGA = ({ code, fatal = false, route, scope }) =>
     track('app_error_reported', {
-        code: String(code || 'unknown').slice(0, 60),
+        code: code && ANALYTICS_ERROR_CODES.has(code) ? code : 'unknown',
         fatal: Boolean(fatal),
-        ...(route ? { route } : {}),
-        ...(scope ? { scope } : {}),
-        ...(message && !code ? { summary: String(message).slice(0, 60) } : {}),
+        route: sanitizeAnalyticsPath(route) ?? undefined,
+        scope: scope === 'app' || scope === 'page' ? scope : undefined,
     });
 
 export const trackCambioTema = ({ tema }) =>
@@ -646,8 +768,17 @@ export const trackAlertaDesercion = ({ plan, semestres_proyectados }) =>
         semesters_projected: semestres_proyectados,
     });
 
-export const trackCambioVista = ({ tipo, valor }) =>
-    track('view_mode_changed', { view_group: tipo, view_value: valor });
+const VIEW_MODES = new Map([
+    ['tipo_progreso', ['grid', 'list']],
+    ['diseno_simulador', ['panel', 'hud']],
+    ['tipo_simulacion', ['planificar', 'explorar']],
+]);
+
+/** @param {{ tipo: string, valor: string }} params */
+export const trackCambioVista = ({ tipo, valor }) => {
+    if (!VIEW_MODES.get(tipo)?.includes(valor)) return Promise.resolve();
+    return track('view_mode_changed', { view_group: tipo, view_value: valor });
+};
 
 export const trackImportarSaweb = ({
     plan,
@@ -668,6 +799,12 @@ export const trackImportarSaweb = ({
     });
 };
 
+/**
+ * @param {{
+ *   origin?: 'mis_materias' | 'estadisticas' | 'onboarding',
+ *   errorCategory?: 'parse_error' | 'no_subjects_matched' | 'verification_error' | 'empty_pdf_text' | 'pdf_read_error',
+ * }} params
+ */
 export const trackSawebImportFailed = ({ origin = 'mis_materias', errorCategory = 'parse_error' }) =>
     track('saweb_import_failed', {
         origin,
@@ -709,7 +846,7 @@ export const trackPwaStatusChanged = ({ state }) =>
 
 export const trackActiveFeatureTime = ({ route, feature, activeSeconds }) =>
     track('feature_active_time', {
-        route,
+        route: sanitizeAnalyticsPath(route) || '/',
         feature,
         active_seconds: activeSeconds,
     });

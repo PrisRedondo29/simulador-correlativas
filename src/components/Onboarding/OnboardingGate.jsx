@@ -410,6 +410,7 @@ export default function OnboardingGate({ children }) {
                 plan={step === 2 ? selectedPlan : null}
                 materias={step === 2 ? materias : []}
                 resolvePlanMaterias={resolveSawebTarget}
+                origin="onboarding"
                 onApplyImport={handleSawebImportComplete}
             />
 

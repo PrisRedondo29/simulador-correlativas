@@ -2062,6 +2062,7 @@ export default function Estadisticas() {
         onOpenChange={onSawebOpenChange}
         plan={plan}
         materias={materias}
+        origin="estadisticas"
         onApplyImport={handleApplySawebImport}
       />
     </div>

@@ -23,7 +23,6 @@ const useProgresoMaterias = (progreso, setProgreso, materias, plan, updateAuthPr
         const {
             nuevoProgreso,
             materiaActual,
-            estadoInicial,
             estadoNuevo,
             esRecursada,
         } = aplicarCambioEstado(progreso, materias, codigoMateria, targetState);
@@ -33,15 +32,10 @@ const useProgresoMaterias = (progreso, setProgreso, materias, plan, updateAuthPr
         setProgreso(nuevoProgreso);
         updateAuthProgreso(plan, nuevoProgreso);
 
-        trackCambioMateria({ plan, codigoMateria, estadoNuevo });
+        trackCambioMateria({ plan, estadoNuevo });
 
         if (esRecursada) {
-            trackRecursada({
-                plan,
-                materia_codigo: codigoMateria,
-                materia_nombre: materiaActual.nombre,
-                estado_anterior: estadoInicial,
-            });
+            trackRecursada({ plan });
         }
     };
 
@@ -54,8 +48,10 @@ const useProgresoMaterias = (progreso, setProgreso, materias, plan, updateAuthPr
         );
 
         if (materiasModificadas.length > 0) {
-            materiasModificadas.forEach((codigoMateria) => {
-                trackCambioMateria({ plan, codigoMateria, estadoNuevo: targetState });
+            trackCambioMateria({
+                plan,
+                estadoNuevo: targetState,
+                actionType: 'bulk_toggle',
             });
             setProgreso(nuevoProgreso);
             updateAuthProgreso(plan, nuevoProgreso);

@@ -56,3 +56,4 @@ coverage/
 *.tsbuildinfo
 
 /docs/*
+!/docs/AUDITORIA_POSTHOG_RELEASE_2.0.0.md

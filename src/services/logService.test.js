@@ -47,18 +47,16 @@ describe('logService - Telemetría solo GA4 con sanitización PII y throttling',
         });
     });
 
-    it('reporta errores y advertencias a GA4 sanitizando el mensaje y omite GA4 para nivel info', () => {
+    it('envía solo código y severidad a analítica para errores y advertencias', () => {
         logError({ code: 'sync/failed', message: 'Falló para user@unlu.edu.ar at file.js:12' });
         expect(mockTrackErrorGA).toHaveBeenCalledWith({
             code: 'sync/failed',
-            message: 'Falló para [EMAIL]',
             fatal: true,
         });
 
         logWarning('Aviso con tel 11-4444-5555');
         expect(mockTrackErrorGA).toHaveBeenLastCalledWith({
             code: 'app/warning',
-            message: 'Aviso con tel [PHONE]',
             fatal: false,
         });
 

@@ -1,8 +1,10 @@
 /**
- * Utilidades puras de atribución de tráfico, separación explícita por entorno (`local`, `preview`, `production`)
- * y control multi-dominio para Product Analytics 2.0 (PostHog Cloud EU).
+ * Utilidades puras de atribución de tráfico, separación explícita por entorno (`local`, `preview`, `production`),
+ * sanitización centralizada de URLs/rutas/referrers y control multi-dominio para Product Analytics 2.0 (PostHog).
  * Sin dependencias de Firebase para evitar ciclos de importación entre `firebase.js` y `analyticsService.js`.
  */
+
+import { getRouteSeo } from '../config/routeSeo';
 
 export const VALID_ANALYTICS_ENVIRONMENTS = Object.freeze(['local', 'preview', 'production']);
 export const LOCAL_ANALYTICS_HOSTS = Object.freeze(['localhost', '127.0.0.1']);
@@ -12,8 +14,9 @@ export const DEFAULT_PRODUCTION_ANALYTICS_HOSTS = Object.freeze([
 ]);
 export const DEFAULT_ALLOWED_ANALYTICS_HOSTS = DEFAULT_PRODUCTION_ANALYTICS_HOSTS;
 export const ATTRIBUTION_STORAGE_KEY = 'unlu_traffic_attribution:v1';
+export const POSTHOG_DIRECT_REFERRER = '$direct';
 
-const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
+export const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
 const MAX_PARAM_LENGTH = 100;
 
 /**
@@ -97,7 +100,6 @@ function matchesAllowedHostPattern(hostname, pattern) {
     if (hostname === pattern) return true;
 
     if (!pattern.includes('*')) return false;
-    // Rechazar comodines demasiado permisivos como '*' o '*.vercel.app' sin prefijo de proyecto
     if (pattern === '*' || pattern === '*.vercel.app' || pattern.startsWith('*.')) {
         return false;
     }
@@ -112,13 +114,6 @@ function matchesAllowedHostPattern(hostname, pattern) {
 /**
  * Valida de forma explícita y fail-safe la combinación de `VITE_ANALYTICS_ENVIRONMENT`,
  * `window.location.hostname` y `VITE_ANALYTICS_ALLOWED_HOSTS`.
- *
- * Reglas:
- * 1. En Vitest / `MODE === 'test'` siempre se desactiva.
- * 2. Si `VITE_ANALYTICS_ENVIRONMENT` falta o es inválido, se desactiva (nunca asume `production`).
- * 3. `local`: solo permite `localhost` o `127.0.0.1` (cualquier puerto de Vite).
- * 4. `preview`: rechaza hosts locales y dominios canónicos de producción; exige coincidencia explícita en `VITE_ANALYTICS_ALLOWED_HOSTS`.
- * 5. `production`: rechaza hosts locales y URLs preview no listadas; exige coincidencia exacta en la lista permitida de producción.
  *
  * @param {{
  *   environment?: string | null | undefined,
@@ -230,7 +225,6 @@ export function validateAnalyticsEnvironmentConfig(options = {}) {
         };
     }
 
-    // environment === 'production'
     const allowedProductionHosts = parseAllowedAnalyticsHosts(
         rawAllowedHosts,
         DEFAULT_PRODUCTION_ANALYTICS_HOSTS,
@@ -266,25 +260,96 @@ export function isAnalyticsHostAllowed(hostname, options = {}) {
 }
 
 /**
- * Sanitiza una URL conservando origen, pathname y únicamente parámetros UTM permitidos.
- * Elimina tokens, fragmentos hash u otros query params potencialmente sensibles.
+ * Sanitiza un valor de parámetro UTM descartando correos electrónicos, JWTs o tokens infiltrados.
+ * @param {string | null | undefined} rawVal
+ * @returns {string | null}
+ */
+export function sanitizeUtmValue(rawVal) {
+    if (typeof rawVal !== 'string') return null;
+    const value = rawVal.trim();
+    if (!/^[a-z0-9][a-z0-9_-]{0,49}$/i.test(value)) return null;
+    if (!/[a-z]/i.test(value) || /\d{6,}|[a-z0-9]{24,}/i.test(value)) return null;
+    return value;
+}
+
+/**
+ * Sanitiza una ruta (`$pathname`, `page_path`, `route`, `$session_entry_pathname`, `$initial_pathname`).
+ * Solo conserva rutas públicas del catálogo de navegación.
+ *
+ * @param {string | null | undefined} rawPath
+ * @returns {string | null}
+ */
+export function sanitizeAnalyticsPath(rawPath) {
+    if (typeof rawPath !== 'string') return null;
+    const path = rawPath.trim().split(/[?#]/, 1)[0];
+    if (!path.startsWith('/') || path.startsWith('//')) return null;
+    const normalized = path.replace(/\/+$/, '') || '/';
+    return getRouteSeo(normalized).robots === 'index, follow' ? normalized : '/404';
+}
+
+/**
+ * Sanitiza una URL de navegación (`$current_url`, `$session_entry_url`, `$initial_current_url`)
+ * conservando origen, pathname sanitizado y únicamente parámetros UTM válidos.
+ * Elimina tokens, correos, DNI, legajos, búsquedas, fragmentos hash y cualquier otro query param.
  *
  * @param {string | null | undefined} rawUrl
  * @returns {string | null}
  */
 export function sanitizeAnalyticsUrl(rawUrl) {
-    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    if (typeof rawUrl !== 'string' || !/^https?:\/\//i.test(rawUrl.trim())) return null;
     try {
-        const parsed = new URL(rawUrl, 'https://mi-avance-academico.vercel.app');
-        const safeParams = new URLSearchParams();
-        for (const key of UTM_KEYS) {
-            const val = parsed.searchParams.get(key);
-            if (typeof val === 'string' && val.trim()) {
-                safeParams.set(key, val.trim().slice(0, MAX_PARAM_LENGTH));
-            }
+        const parsed = new URL(rawUrl);
+        const safePath = sanitizeAnalyticsPath(parsed.pathname) || '/404';
+        const query = new URLSearchParams(parseUtmParams(parsed.search)).toString();
+        return `${parsed.origin}${safePath}${query ? `?${query}` : ''}`;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Sanitiza una URL de referencia (`$referrer`, `$session_entry_referrer`, `$initial_referrer`, `referrer_url`).
+ * Preserva el marcador especial `$direct` de PostHog.
+ * Conserva el origen para atribución. El pathname del sitio referente puede incluir datos personales.
+ *
+ * @param {string | null | undefined} rawReferrer
+ * @returns {string | null}
+ */
+export function sanitizeAnalyticsReferrer(rawReferrer) {
+    if (!rawReferrer || typeof rawReferrer !== 'string') return null;
+    const trimmed = rawReferrer.trim();
+    if (!trimmed) return null;
+    if (trimmed === POSTHOG_DIRECT_REFERRER) return POSTHOG_DIRECT_REFERRER;
+
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return null;
         }
-        const query = safeParams.toString();
-        return `${parsed.origin}${parsed.pathname}${query ? `?${query}` : ''}`;
+        return `${parsed.origin}/`;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Sanitiza un dominio referente (`$referring_domain`, `$session_entry_referring_domain`, `$initial_referring_domain`, `referrer_host`).
+ * Preserva `$direct` y devuelve únicamente el hostname en minúsculas sin puerto, credenciales ni ruta.
+ *
+ * @param {string | null | undefined} rawDomain
+ * @returns {string | null}
+ */
+export function sanitizeReferringDomain(rawDomain) {
+    if (!rawDomain || typeof rawDomain !== 'string') return null;
+    const trimmed = rawDomain.trim();
+    if (!trimmed) return null;
+    if (trimmed === POSTHOG_DIRECT_REFERRER) return POSTHOG_DIRECT_REFERRER;
+
+    try {
+        const parsed = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+        if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+        const host = parsed.hostname.trim().toLowerCase();
+        return host ? host.slice(0, MAX_PARAM_LENGTH) : null;
     } catch {
         return null;
     }
@@ -298,8 +363,10 @@ export function sanitizeAnalyticsUrl(rawUrl) {
  */
 export function extractReferrerHost(referrer, currentHostname = '') {
     if (!referrer || typeof referrer !== 'string') return null;
+    if (referrer.trim() === POSTHOG_DIRECT_REFERRER) return null;
     try {
         const parsed = new URL(referrer);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
         const refHost = parsed.hostname.trim().toLowerCase();
         const ownHost = String(currentHostname || '').trim().toLowerCase();
         if (!refHost || (ownHost && refHost === ownHost)) return null;
@@ -319,9 +386,9 @@ function parseUtmParams(search) {
     if (!search || typeof search !== 'string') return found;
     const params = new URLSearchParams(search);
     for (const key of UTM_KEYS) {
-        const raw = params.get(key);
-        if (typeof raw === 'string' && raw.trim()) {
-            found[key] = raw.trim().slice(0, MAX_PARAM_LENGTH);
+        const safeVal = sanitizeUtmValue(params.get(key));
+        if (safeVal) {
+            found[key] = safeVal;
         }
     }
     return found;
@@ -337,7 +404,14 @@ function readStoredAttribution(storage) {
         const raw = storage.getItem(ATTRIBUTION_STORAGE_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        const referrerHost = sanitizeReferringDomain(parsed.referrer_host);
+        return {
+            ...(referrerHost ? { referrer_host: referrerHost } : {}),
+            ...parseUtmParams(new URLSearchParams(
+                UTM_KEYS.flatMap((key) => typeof parsed[key] === 'string' ? [[key, parsed[key]]] : []),
+            ).toString()),
+        };
     } catch {
         return null;
     }

@@ -38,6 +38,7 @@ export default function ImportarSawebModal({
   plan = null,
   materias = [],
   resolvePlanMaterias = null,
+  origin = "mis_materias",
   onApplyImport,
 }) {
   const [pdfText, setPdfText] = useState("");
@@ -92,7 +93,6 @@ export default function ImportarSawebModal({
       const parsed = parseSawebTexts([rawText], targetMaterias);
       setVerifiedResult({ ...parsed, targetPlan, targetMaterias });
 
-      const origin = resolvePlanMaterias ? "onboarding" : "mis_materias";
       if (parsed.totalMatched === 0) {
         trackSawebImportFailed({ origin, errorCategory: "no_subjects_matched" });
         addToast({
@@ -103,7 +103,6 @@ export default function ImportarSawebModal({
         });
       }
     } catch {
-      const origin = resolvePlanMaterias ? "onboarding" : "mis_materias";
       trackSawebImportFailed({ origin, errorCategory: "verification_error" });
       addToast({
         title: "No se pudo verificar el plan",
@@ -122,7 +121,6 @@ export default function ImportarSawebModal({
     event.target.value = "";
     if (!file) return;
 
-    const origin = resolvePlanMaterias ? "onboarding" : "mis_materias";
     setReadingPdf(true);
     try {
       const { text, numPages } = await extractTextFromPdfFile(file);
@@ -447,5 +445,6 @@ ImportarSawebModal.propTypes = {
   plan: PropTypes.string,
   materias: PropTypes.array,
   resolvePlanMaterias: PropTypes.func,
+  origin: PropTypes.oneOf(["mis_materias", "estadisticas", "onboarding"]),
   onApplyImport: PropTypes.func.isRequired,
 };

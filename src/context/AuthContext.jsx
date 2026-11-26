@@ -371,7 +371,9 @@ export function AuthProvider({ children }) {
                 const role = await getUserRole(loggedUser.uid);
                 setUserRole(role);
 
-                trackLogin({ userId: loggedUser.uid });
+                if (auth.currentUser?.uid === loggedUser.uid) {
+                    trackLogin({ userId: loggedUser.uid });
+                }
                 if (warning) setFirestoreWarning(warning);
 
                 return loggedUser;
@@ -392,7 +394,7 @@ export function AuthProvider({ children }) {
         clearFirestoreWarning();
         try {
             await logout();
-            trackLogout();
+            if (!auth.currentUser) trackLogout();
         } catch {
             // La limpieza de sesión local es suficiente si falla Firebase Auth
         } finally {
@@ -1013,7 +1015,7 @@ export function AuthProvider({ children }) {
                 storageRepository.clearCloudSyncMetadata();
             }
 
-            trackAccountDeleted();
+            if (!auth.currentUser) trackAccountDeleted();
             setUser(null);
             userRef.current = null;
             setUserData(null);

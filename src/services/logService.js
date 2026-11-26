@@ -333,7 +333,6 @@ export const writeLog = ({
         try {
             trackErrorGA({
                 code: errorCode,
-                message: cleanMessage,
                 fatal: level === LOG_LEVEL.ERROR,
             });
         } catch {

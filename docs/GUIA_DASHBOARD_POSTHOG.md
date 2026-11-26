@@ -1,4 +1,6 @@
-# Guía Operativa: PostHog Cloud EU, Separación de Entornos y Dashboard de Impacto
+# Guía Operativa: PostHog Cloud US, Separación de Entornos y Dashboard de Impacto
+
+El proyecto activo usa Cloud US y separa los tres entornos con propiedades de evento. El inventario y las comprobaciones pendientes de 2.0.0 están en la [auditoría final](AUDITORIA_POSTHOG_RELEASE_2.0.0.md).
 
 ## 1. Arquitectura de separación de entornos (`local`, `preview`, `production`)
 
@@ -28,7 +30,7 @@ Agregá o verificá estas variables en tu archivo `.env.local` (basado en `.env.
 
 ```dotenv
 VITE_POSTHOG_KEY=phc_tu_project_api_key_publica
-VITE_POSTHOG_HOST=https://eu.i.posthog.com
+VITE_POSTHOG_HOST=https://us.i.posthog.com
 VITE_ANALYTICS_ENVIRONMENT=local
 VITE_ANALYTICS_ALLOWED_HOSTS=localhost,127.0.0.1
 VITE_DEPLOYMENT_BRANCH=dev
@@ -43,15 +45,15 @@ En **Vercel Dashboard → Project Settings → Environment Variables**, configur
 | Variable | Alcance **Production** (rama `main`) | Alcance **Preview** (rama `dev` / PRs) | Alcance **Development** (`vercel dev`) |
 | :--- | :--- | :--- | :--- |
 | `VITE_POSTHOG_KEY` | `phc_...` (proyecto prod o único) | `phc_...` (proyecto dev o único) | `phc_...` |
-| `VITE_POSTHOG_HOST` | `https://eu.i.posthog.com` | `https://eu.i.posthog.com` | `https://eu.i.posthog.com` |
+| `VITE_POSTHOG_HOST` | `https://us.i.posthog.com` | `https://us.i.posthog.com` | `https://us.i.posthog.com` |
 | `VITE_ANALYTICS_ENVIRONMENT` | `production` | `preview` | `local` |
 | `VITE_ANALYTICS_ALLOWED_HOSTS` | `mi-avance-academico.vercel.app,trayectoria.codesunlu.tech` | `mi-avance-academico-*.vercel.app,simulador-correlativas-*.vercel.app` | `localhost,127.0.0.1` |
 
 - En `local` y `preview`, el servicio también adjunta opcionalmente `deployment_branch` y `deployment_commit` si están definidas `VITE_DEPLOYMENT_BRANCH` / `VITE_VERCEL_GIT_COMMIT_REF` y `VITE_DEPLOYMENT_COMMIT` / `VITE_VERCEL_GIT_COMMIT_SHA`. En `production` esos metadatos de git se omiten automáticamente.
 
-### 2.3. Ajustes obligatorios en Project Settings de PostHog Cloud EU
+### 2.3. Ajustes obligatorios en Project Settings de PostHog Cloud US
 
-1. **Región y Endpoint:** Confirmar que el proyecto está en **EU Cloud** (`https://eu.i.posthog.com`).
+1. **Región y Endpoint:** Confirmar que el proyecto está en **US Cloud** (`https://us.i.posthog.com`).
 2. **Privacidad y captura:**
    - **Autocapture:** Desactivado.
    - **Session Replay:** Desactivado.
@@ -100,17 +102,17 @@ Para comprobar que `localhost` o un despliegue `preview` envía eventos correcta
 1. Configurá `.env.local` con `VITE_ANALYTICS_ENVIRONMENT=local` y `VITE_ANALYTICS_ALLOWED_HOSTS=localhost,127.0.0.1`, y ejecutá `npm run dev`.
 2. Abrí la aplicación en `http://localhost:5173` y abrí **Chrome DevTools → pestaña Network** (filtrá por `posthog.com` o `e/`).
 3. **Antes de aceptar el banner:**
-   - Navegá entre rutas: verificá que **no hay ninguna petición** hacia `eu.i.posthog.com` ni claves `ph_*` en `Application → Local Storage`.
+   - Navegá entre rutas: verificá que **no hay ninguna petición** hacia `us.i.posthog.com` ni claves `ph_*` en `Application → Local Storage`.
 4. **Aceptá el banner ("Aceptar métricas"):**
-   - En la pestaña **Network**, verás la carga diferida del chunk de analítica y la petición `POST` hacia `https://eu.i.posthog.com/e/`.
-   - En **PostHog Cloud EU → Activity → Live Events**, filtrá por `app_environment = local`:
+   - En la pestaña **Network**, verás la carga diferida del chunk de analítica y la petición `POST` hacia `https://us.i.posthog.com/e/`.
+   - En **PostHog Cloud US → Activity → Live Events**, filtrá por `app_environment = local`:
      - Verificá la llegada de `first_visit_recorded` y `$pageview`.
      - Abrí el detalle JSON del evento y confirmá que incluye:
        - `"app_environment": "local"`
        - `"app_version": "2.0.0"`
 5. **Probá la revocación:**
    - Andá a `/configuracion` → sección **Privacidad y Analítica de Uso** y desactivá el interruptor.
-   - Verificá en `Application → Local Storage` que desaparecieron todas las claves `ph_*` y `unlu_analytics_first_seen:v1`, conservándose únicamente `unlu_analytics_consent:v1 = "rejected"`, y que al navegar ya no salen peticiones en **Network**.
+   - Verificá en `Application → Local Storage` que desaparecieron las claves de persistencia del proyecto y `unlu_analytics_first_seen:v1`, conservándose únicamente `unlu_analytics_consent:v1 = "rejected"`, y que al navegar ya no salen peticiones en **Network**.
 
 ---
 
@@ -120,7 +122,7 @@ Para comprobar que `localhost` o un despliegue `preview` envía eventos correcta
 
 Cuando un estudiante solicite la supresión de sus datos analíticos desde `/contacto` o correo electrónico:
 1. Verificar identidad básica (el pedido proviene del correo Google de la cuenta o aporta el UID técnico).
-2. Localizar el `uid` en **Firebase Auth Console** (o en el respaldo previo si aún existe) y buscar la **Person** correspondiente en **PostHog EU → Persons** por `distinct_id = <uid>`.
+2. Localizar el `uid` en **Firebase Auth Console** (o en el respaldo previo si aún existe) y buscar la **Person** correspondiente en **PostHog US → Persons** por `distinct_id = <uid>`.
 3. En la ficha de la persona en PostHog, ejecutar **Delete person & all associated events** (o mediante API privada desde entorno local seguro del administrador usando `DELETE /api/projects/:project_id/persons/:id/?delete_events=true`).
 4. Confirmar al solicitante una vez procesada la supresión.
 
