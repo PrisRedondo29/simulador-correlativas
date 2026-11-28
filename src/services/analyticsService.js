@@ -694,14 +694,37 @@ export const trackCambioMateria = ({ plan, estadoNuevo, actionType = 'manual_tog
     });
 
 export const trackAvanceSemestre = ({ plan, anio, cuatri }) =>
-    track('simulator_progressed', { plan, anio, cuatri });
+    track('simulator_progressed', {
+        plan,
+        anio: Number(anio),
+        cuatri: String(cuatri),
+    });
 
-export const trackTutorial = ({ action, stepIndex, stepTitle }) =>
-    track('tutorial_interaction', {
+const TUTORIAL_ACTIONS = new Set([
+    'start',
+    'step_view',
+    'complete',
+    'skip',
+    'dismiss_permanently',
+]);
+
+/**
+ * @param {{
+ *   tutorialId?: string,
+ *   action: 'start' | 'step_view' | 'complete' | 'skip' | 'dismiss_permanently' | string,
+ *   stepIndex: number,
+ *   stepTitle?: string,
+ * }} params
+ */
+export const trackTutorial = ({ tutorialId, action, stepIndex, stepTitle }) => {
+    if (!TUTORIAL_ACTIONS.has(action)) return Promise.resolve();
+    return track('tutorial_interaction', {
+        ...(tutorialId ? { tutorial_id: String(tutorialId) } : {}),
         action,
         step_index: stepIndex,
         step_title: stepTitle,
     });
+};
 
 /** @param {{ code?: string, fatal?: boolean, route?: string, scope?: 'app' | 'page' }} params */
 export const trackErrorGA = ({ code, fatal = false, route, scope }) =>

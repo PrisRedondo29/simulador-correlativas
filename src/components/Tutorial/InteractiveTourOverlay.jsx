@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { useLocation, useNavigate } from "react-router-dom";
 import { addToast, Button } from "@heroui/react";
@@ -27,6 +27,7 @@ export default function InteractiveTourOverlay({
   const [stepIndex, setStepIndex] = useState(0);
   const [targetRect, setTargetRect] = useState(null);
   const [prefs, setPrefs] = useState(() => storageRepository.getTutorialPrefs());
+  const isOpenRef = useRef(false);
 
   useEffect(() => {
     return subscribeStorageChanges(() => {
@@ -36,19 +37,22 @@ export default function InteractiveTourOverlay({
 
   const steps = useMemo(() => tour?.steps || [], [tour?.steps]);
   const currentStep = steps[stepIndex] || null;
+  const tutorialId = tour?.id || undefined;
 
   const startTour = useCallback(
     (initialIndex = 0) => {
-      if (!steps.length) return;
+      if (!steps.length || isOpenRef.current) return;
+      isOpenRef.current = true;
       setStepIndex(initialIndex);
       setIsOpen(true);
       trackTutorial({
+        tutorialId,
         action: "start",
         stepIndex: initialIndex,
         stepTitle: steps[initialIndex]?.title,
       });
     },
-    [steps],
+    [steps, tutorialId],
   );
 
   // Arranque automático en primera visita (o nueva versión) o por navegación desde /como-usar
@@ -62,6 +66,8 @@ export default function InteractiveTourOverlay({
       }, 50);
       return () => clearTimeout(timer);
     }
+
+    if (isOpenRef.current) return undefined;
 
     const seenVersion = storageRepository.getTutorialVersionSeen(tour.id);
     const currentPrefs = storageRepository.getTutorialPrefs();
@@ -81,22 +87,25 @@ export default function InteractiveTourOverlay({
 
   const finishTour = useCallback(
     (action = "complete") => {
-      if (tour?.id) {
-        storageRepository.setTutorialVersionSeen(tour.id, tour.version);
-      }
+      if (!isOpenRef.current) return;
+      isOpenRef.current = false;
       trackTutorial({
+        tutorialId,
         action,
         stepIndex,
         stepTitle: currentStep?.title,
       });
+      if (tour?.id) {
+        storageRepository.setTutorialVersionSeen(tour.id, tour.version);
+      }
       setIsOpen(false);
     },
-    [tour, stepIndex, currentStep],
+    [tour, tutorialId, stepIndex, currentStep],
   );
 
   const handleDisableAuto = () => {
+    finishTour("dismiss_permanently");
     storageRepository.setTutorialPrefs({ autoDisabled: true, pillHidden: true });
-    finishTour("skip");
     addToast({
       title: "Guías automáticas desactivadas",
       description: "Podés volver a iniciar cualquier recorrido desde Cómo usar.",
@@ -177,7 +186,12 @@ export default function InteractiveTourOverlay({
         if (stepIndex < steps.length - 1) {
           const next = stepIndex + 1;
           setStepIndex(next);
-          trackTutorial({ action: "step_view", stepIndex: next, stepTitle: steps[next]?.title });
+          trackTutorial({
+            tutorialId,
+            action: "step_view",
+            stepIndex: next,
+            stepTitle: steps[next]?.title,
+          });
         } else {
           finishTour("complete");
         }
@@ -187,7 +201,7 @@ export default function InteractiveTourOverlay({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, stepIndex, steps, finishTour]);
+  }, [isOpen, stepIndex, steps, tutorialId, finishTour]);
 
   if (!ready || !tour) return null;
 
@@ -336,6 +350,7 @@ export default function InteractiveTourOverlay({
                   const next = stepIndex + 1;
                   setStepIndex(next);
                   trackTutorial({
+                    tutorialId,
                     action: "step_view",
                     stepIndex: next,
                     stepTitle: steps[next]?.title,

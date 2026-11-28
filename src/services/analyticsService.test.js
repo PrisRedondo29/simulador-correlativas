@@ -21,6 +21,8 @@ import {
     trackCambioMateria,
     trackRecursada,
     trackSawebImportFailed,
+    trackTutorial,
+    trackAvanceSemestre,
     trackActiveFeatureTime,
     trackCloudSyncResult,
     trackPageView,
@@ -584,9 +586,22 @@ describe('analyticsService - PostHog Cloud US, separación de entornos, consenti
             $web_vitals_LCP_event: {
                 name: 'LCP', value: 1200, timestamp: Date.now(), $session_id: 'fake-session',
                 navigationURL: 'https://trayectoria.codesunlu.tech/?q=secreto',
-                attribution: { target: '#persona' },
+                $current_url: 'https://user:clave@trayectoria.codesunlu.tech/simulador?dni=12345678&utm_medium=referral#token=abc',
+                attribution: { target: '#persona', url: 'https://trayectoria.codesunlu.tech/?dni=12345678' },
+                entries: [{ name: 'https://trayectoria.codesunlu.tech/?token=secreto' }],
             },
             $web_vitals_LCP_value: 1200,
+            $web_vitals_FCP_event: {
+                name: 'FCP', value: 450, timestamp: Date.now(), $session_id: 'fake-session',
+                navigationURL: 'https://trayectoria.codesunlu.tech/mis-materias?email=persona@example.test#hash',
+                $current_url: 'https://trayectoria.codesunlu.tech/ruta-privada/12345678?token=secreto',
+            },
+            $web_vitals_FCP_value: 450,
+            $web_vitals_INP_event: {
+                name: 'INP', value: 80, timestamp: Date.now(), $session_id: 'fake-session',
+                navigationURL: 'https://trayectoria.codesunlu.tech/simulador?legajo=999999&utm_campaign=lanzamiento',
+            },
+            $web_vitals_INP_value: 80,
             $web_vitals_CLS_event: { value: 0.2, timestamp: Date.now(), $session_id: 'old-session' },
             $web_vitals_CLS_value: 0.2,
         });
@@ -598,12 +613,28 @@ describe('analyticsService - PostHog Cloud US, separación de entornos, consenti
             $session_entry_referrer: 'https://referente.test/',
             referrer_host: 'referente.test',
             $set_once: { $initial_referrer: '$direct', $initial_pathname: '/mis-materias' },
-            $web_vitals_LCP_event: { name: 'LCP', navigationURL: 'https://trayectoria.codesunlu.tech/' },
+            $web_vitals_LCP_event: {
+                name: 'LCP',
+                navigationURL: 'https://trayectoria.codesunlu.tech/',
+                $current_url: 'https://trayectoria.codesunlu.tech/simulador?utm_medium=referral',
+            },
             $web_vitals_LCP_value: 1200,
+            $web_vitals_FCP_event: {
+                name: 'FCP',
+                navigationURL: 'https://trayectoria.codesunlu.tech/mis-materias',
+                $current_url: 'https://trayectoria.codesunlu.tech/404',
+            },
+            $web_vitals_FCP_value: 450,
+            $web_vitals_INP_event: {
+                name: 'INP',
+                navigationURL: 'https://trayectoria.codesunlu.tech/simulador?utm_campaign=lanzamiento',
+            },
+            $web_vitals_INP_value: 80,
         });
         expect(properties.$web_vitals_CLS_value).toBeUndefined();
         expect(properties.$web_vitals_LCP_event.attribution).toBeUndefined();
-        expect(JSON.stringify(properties)).not.toMatch(/secreto|identificador|12345678|example.test|user:clave/);
+        expect(properties.$web_vitals_LCP_event.entries).toBeUndefined();
+        expect(JSON.stringify(properties)).not.toMatch(/secreto|identificador|12345678|999999|example\.test|user:clave/);
     });
 
     it('envía indicadores acotados de SAWeb, errores y progreso, incluso con objetos de entrada ampliados', async () => {
@@ -617,6 +648,25 @@ describe('analyticsService - PostHog Cloud US, separación de entornos, consenti
         await trackCambioVista({ tipo: 'tipo_progreso', valor: 'privado' });
         await trackCambioMateria({ plan: '17.14', estadoNuevo: 'Regular', codigoMateria: 'privado' });
         await trackRecursada({ plan: '17.14', materia_nombre: 'privado' });
+        await trackTutorial({
+            tutorialId: 'mis_materias',
+            action: 'skip',
+            stepIndex: 0,
+            stepTitle: 'Subí tu Analítico oficial',
+        });
+        await trackTutorial({
+            tutorialId: 'mis_materias',
+            action: 'dismiss_permanently',
+            stepIndex: 1,
+            stepTitle: 'Buscá y filtrá rápido',
+        });
+        await trackTutorial({
+            tutorialId: 'mis_materias',
+            action: 'accion_invalida',
+            stepIndex: 0,
+            stepTitle: 'Ignorado',
+        });
+        await trackAvanceSemestre({ plan: '17.14', anio: '2026', cuatri: 2 });
 
         const events = fakePostHog.sent.filter(({ event }) => event !== 'first_visit_recorded' && event !== 'first_action_completed');
         expect(events.map(({ event, properties }) => [event, properties])).toEqual([
@@ -625,8 +675,11 @@ describe('analyticsService - PostHog Cloud US, separación de entornos, consenti
             ['app_error_reported', expect.objectContaining({ code: 'unknown', fatal: false })],
             ['subject_progress_updated', expect.objectContaining({ action_type: 'manual_toggle', state_bucket: 'Regular' })],
             ['subject_progress_updated', expect.objectContaining({ action_type: 'retake_marked' })],
+            ['tutorial_interaction', expect.objectContaining({ tutorial_id: 'mis_materias', action: 'skip', step_index: 0, step_title: 'Subí tu Analítico oficial' })],
+            ['tutorial_interaction', expect.objectContaining({ tutorial_id: 'mis_materias', action: 'dismiss_permanently', step_index: 1, step_title: 'Buscá y filtrá rápido' })],
+            ['simulator_progressed', expect.objectContaining({ plan: '17.14', anio: 2026, cuatri: '2' })],
         ]);
-        expect(JSON.stringify(events)).not.toMatch(/privado|usuario@ejemplo\.test|"materias"|"nota"|"summary"/);
+        expect(JSON.stringify(events)).not.toMatch(/privado|usuario@ejemplo\.test|"materias"|"nota"|"summary"|accion_invalida/);
     });
 
     it('elimina propiedades PII prohibidas, sanitiza URLs y preserva $set/$set_once e inyección de entorno en before_send', async () => {
