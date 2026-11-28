@@ -26,6 +26,10 @@ vi.mock('../../services/analyticsService', () => ({
 
 import useSimuladorEstado, { homologarProgresoSimulado1713A1714 } from './useSimuladorEstado';
 import useSimuladorMaterias from './useSimuladorMaterias';
+import {
+    trackAvanceSemestre,
+    trackProyeccionEgreso,
+} from '../../services/analyticsService';
 
 const mockPlanMaterias = [
     { codigo: 'M1', nombre: 'Intro', anio: 1, cuatrimestre: 1, correlativas: [] },
@@ -379,5 +383,57 @@ describe('useSimuladorEstado - Navegaci처n de semestres, retroceso y finalizaci�
         expect(result.current.estado.historialSemestres).toHaveLength(1);
         expect(result.current.estado.progresoBase['11274']).toBe('No Cursado');
         expect(result.current.estado.progresoSimulado['11274']).toBe('Cursado');
+    });
+
+    it('regresi처n PH-13: al completar el plan en 1째C 2031 tras 5 cuatrimestres importados y 10 simulados reporta semesters_total: 15 y anio_proyeccion: 2031 (sin sumar dos veces la duraci처n)', async () => {
+        const { result } = renderHook(() =>
+            useSimuladorEstado({ plan: '17.14', anioInicio: 2026, cuatriInicio: '2' }),
+        );
+
+        await waitFor(() => {
+            expect(result.current.materias).toHaveLength(2);
+        });
+
+        // Simulamos 14 cuatrimestres previos en el historial (5 importados + 9 simulados) llegando a 1째C 2031
+        const historialPrevio = Array.from({ length: 14 }, (_, idx) => ({
+            anioActual: 2024 + Math.floor(idx / 2),
+            cuatri: idx % 2 === 0 ? '1' : '2',
+            materiasDelSemestre: [mockPlanMaterias[0]],
+            progresoSnapshot: { M1: 'Cursado', M2: 'No Cursado' },
+            progresoBaseSnapshot: { M1: 'No Cursado', M2: 'No Cursado' },
+        }));
+
+        act(() => {
+            result.current.importarHistorialReconstruido({
+                historial: historialPrevio,
+                progresoFinal: { M1: 'Cursado', M2: 'No Cursado' },
+                anioFinal: '2031',
+                cuatriFinal: 1,
+            });
+        });
+
+        expect(result.current.anioActual).toBe(2031);
+        expect(result.current.cuatri).toBe('1');
+        expect(result.current.semestreActualPlan).toBe(15);
+
+        act(() => {
+            result.current.setProgresoSimulado({ M1: 'Cursado', M2: 'Cursado' });
+        });
+        act(() => {
+            result.current.handleSiguiente([mockPlanMaterias[1]]);
+        });
+
+        expect(result.current.simulacionTerminada).toBe(true);
+        expect(trackAvanceSemestre).toHaveBeenLastCalledWith({
+            plan: '17.14',
+            anio: 2031,
+            cuatri: '1',
+        });
+        expect(trackProyeccionEgreso).toHaveBeenCalledExactlyOnceWith({
+            plan: '17.14',
+            semestres_totales: 15,
+            anio_proyeccion: 2031,
+            isTransition: false,
+        });
     });
 });

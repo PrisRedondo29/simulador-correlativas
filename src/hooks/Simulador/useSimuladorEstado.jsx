@@ -513,11 +513,12 @@ const useSimuladorEstado = ({ plan, anioInicio, cuatriInicio, planTransition = n
 
         if (completaPlanActual) {
             setSimulacionTerminada(true);
-            const anioEgreso = Number(anioActual) + Math.ceil(semestreActualPlan / 2);
+            const anioEgreso = Number(anioActual);
             trackProyeccionEgreso({
                 plan: activePlan,
                 semestres_totales: semestreActualPlan,
                 anio_proyeccion: anioEgreso,
+                isTransition: Boolean(transitionAppliedInfo),
             });
 
             const DURACION_TEORICA = 10;
@@ -543,8 +544,8 @@ const useSimuladorEstado = ({ plan, anioInicio, cuatriInicio, planTransition = n
             planSemestre: item.planSemestre || plan,
         }));
         setHistorialSemestres(historialConPlan);
-        setAnioActual(datos.anioFinal);
-        setCuatri(datos.cuatriFinal);
+        setAnioActual(Number(datos.anioFinal));
+        setCuatri(String(datos.cuatriFinal));
         setSimulacionTerminada(false);
 
         const nextBase = datos.progresoBaseFinal
