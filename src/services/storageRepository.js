@@ -12,6 +12,12 @@ import {
     isAcademicBundleEmpty,
     summarizeAcademicBundle,
 } from '../utils/Sync/syncStateMachine';
+import {
+    createSessionClearSignal,
+    getSessionClearSignalStorageKey,
+    parseSessionClearSignal,
+    SESSION_CLEAR_SIGNAL_KEY_PREFIX,
+} from '../utils/sessionClearSignal';
 
 /** @typedef {import('../types/domain').StorageLike} StorageLike */
 /** @typedef {import('../types/domain').StorageWriteOptions} StorageWriteOptions */
@@ -60,6 +66,8 @@ export const STORAGE_KEYS = {
     SIMULADOR_DESKTOP_LAYOUT: 'unlu_simulador_desktop_layout:v1',
     SYNC_META: 'unlu_sync_meta:v1',
     SYNC_RECOVERY_BACKUP: 'unlu_sync_recovery_backup:v1',
+    SESSION_CLEARED: 'unlu_session_cleared:v1',
+    ACADEMIC_BUNDLE: 'academic_bundle',
     PENDING_ACCOUNT_DELETION: 'unlu_pending_account_deletion:v1',
     PRIVACY_CONSENT: 'unlu_privacy_consent:v2',
     ANALYTICS_CONSENT: 'unlu_analytics_consent:v1',
@@ -254,7 +262,8 @@ export function createStorageRepository(storage = getBrowserStorage()) {
                 (key.startsWith('progreso+') ||
                     key.startsWith('detalles_progreso+') ||
                     key.startsWith('simulacion+') ||
-                    key.startsWith('cursada+'))
+                    key.startsWith('cursada+') ||
+                    key === STORAGE_KEYS.ACADEMIC_BUNDLE)
             ) {
                 keysToDelete.push(key);
             }
@@ -1302,12 +1311,44 @@ export function createStorageRepository(storage = getBrowserStorage()) {
             }
         },
 
-        clearLocalUserData: () => {
+        /**
+         * @param {{
+         *   broadcast?: boolean,
+         *   reason?: 'logout' | 'identity-change',
+         *   previousUid?: string | null,
+         *   targetUid?: string | null,
+         * }} [options]
+         * @returns {{ key: string, value: string } | null}
+         */
+        clearLocalUserData: ({
+            broadcast = true,
+            reason = 'logout',
+            previousUid = getSyncMeta()?.lastSyncedUid ?? null,
+            targetUid = null,
+        } = {}) => {
+            /** @type {{ key: string, value: string } | null} */
+            let emittedSignal = null;
+            if (broadcast) {
+                const value = createSessionClearSignal({ reason, previousUid, targetUid });
+                const signal = parseSessionClearSignal(value);
+                const key = signal ? getSessionClearSignalStorageKey(signal.signalId) : null;
+                if (key && setRaw(key, value, { silent: true })) {
+                    emittedSignal = { key, value };
+                    // The storage event carries newValue to other tabs even when this
+                    // key is removed immediately. Each emission owns a unique key.
+                    remove(key, { silent: true });
+                }
+            }
+            // Remove the legacy fixed-key payload left by earlier TRA-5 builds.
+            remove(STORAGE_KEYS.SESSION_CLEARED, { silent: true });
             clearAcademicCache();
             remove(STORAGE_KEYS.SYNC_META, { silent: true });
             remove(STORAGE_KEYS.SYNC_RECOVERY_BACKUP, { silent: true });
+            remove(STORAGE_KEYS.PLAN_ACTIVO, { silent: true });
             remove(STORAGE_KEYS.NOTIFICACIONES_LEIDAS, { silent: true });
+            remove('onboarding_draft_state', { silent: true });
             emitHydrationEvents();
+            return emittedSignal;
         },
     };
 }

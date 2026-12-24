@@ -259,6 +259,7 @@ export const updateUserConfig = async (uid, config, deps = {}) => {
  *   forceOverwrite?: boolean,
  *   syncUnit?: SyncUnitId,
  *   email?: string | null,
+ *   canCommit?: () => boolean,
  *   deps?: {
  *     runTransactionFn?: typeof runTransaction,
  *     docFn?: typeof doc,
@@ -283,6 +284,7 @@ export const commitAcademicBundleTransaction = async (uid, bundle, options = {})
         expectedRevision = null,
         forceOverwrite = false,
         email = null,
+        canCommit = null,
         deps = {},
     } = options;
 
@@ -337,6 +339,14 @@ export const commitAcademicBundleTransaction = async (uid, bundle, options = {})
             const remoteRevision = getSafeSyncRevision(remoteData);
             const remoteBundle = extractAcademicBundleFromCloudDoc(remoteData);
             const remoteEmpty = isAcademicBundleEmpty(remoteBundle);
+
+            if (canCommit && !canCommit()) {
+                return {
+                    status: 'error',
+                    code: 'sync/session-ended',
+                    message: 'La sesión terminó antes de completar la sincronización.',
+                };
+            }
 
             if (!forceOverwrite) {
                 const isStaleRevision = hasKnownRevision

@@ -96,19 +96,11 @@ export default function SyncModal() {
     const [actionError, setActionError] = useState(null);
 
     const conflict = syncState.conflict;
-    const isAccountMismatch = conflict?.reason === 'account_mismatch';
     const isRevisionConflict = conflict?.reason === 'revision_conflict';
     const hasRemoteData = Boolean(conflict?.remoteSummary && !conflict.remoteSummary.isEmpty);
     const isOffline = !syncState.isOnline;
 
     const getHeaderCopy = () => {
-        if (isAccountMismatch) {
-            return {
-                icon: 'fa-user-shield',
-                title: 'Datos de otra cuenta en este dispositivo',
-                description: `Este navegador conserva progreso académico vinculado previamente a otra cuenta. Para evitar mezclar datos sin tu permiso, elegí cómo querés continuar con ${user?.email || 'esta cuenta'}.`,
-            };
-        }
         if (isRevisionConflict) {
             return {
                 icon: 'fa-code-branch',
@@ -194,7 +186,7 @@ export default function SyncModal() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <SummaryCard
                             title="En este dispositivo"
-                            subtitle={isAccountMismatch ? 'Datos de sesión anterior' : 'Cambios locales actuales'}
+                            subtitle="Cambios locales actuales"
                             icon="fa-laptop"
                             summary={conflict?.localSummary}
                         />

@@ -5,7 +5,6 @@ import {
     fetchCloudBundle,
     uploadAcademicSnapshot,
     adoptRemoteSnapshot,
-    claimLocalSnapshotForAccount,
 } from './syncService';
 import {
     SYNC_STATUS,
@@ -728,7 +727,7 @@ describe('Integración completa de sincronización (storageRepository + dbServic
         expect(repo.getSyncMeta()?.syncRevision).toBe(4);
     });
 
-    it('cambio de cuenta (account_mismatch): elegir conservar datos locales y recargar antes de subir NO re-dispara account_mismatch y permite subir a la cuenta B sin tocar la cuenta A', async () => {
+    it('cambio de cuenta descarta la copia local de A y carga solo el bundle remoto de B', async () => {
         const engine = createConcurrentFirestoreEngine({
             'uid-A': {
                 uid: 'uid-A',
@@ -751,7 +750,7 @@ describe('Integración completa de sincronización (storageRepository + dbServic
         const shared = createSharedStorage();
         const repo = createStorageRepository(shared);
 
-        // 1. Cuenta A adopta sus datos (v3) y cierra sesión (sin borrar localStorage)
+        // Cuenta A adopta sus datos y cierra sesión: los datos locales se eliminan.
         const cloudA = await fetchCloudBundle('uid-A', { fetchUserDoc: engine.fetchUserDoc });
         adoptRemoteSnapshot('uid-A', {
             remoteBundle: cloudA.bundle,
@@ -759,67 +758,49 @@ describe('Integración completa de sincronización (storageRepository + dbServic
             silent: true,
             storage: repo,
         });
-        let state = createInitialSyncState({
-            isOnline: true,
-            currentUid: 'uid-A',
-            localBundle: repo.readAcademicBundle(),
-            meta: repo.getSyncMeta(),
-        });
-        state = transitionSyncState(state, { type: 'SIGNED_OUT' });
-        expect(state.status).toBe(SYNC_STATUS.LOCAL);
+        repo.clearLocalUserData();
+        expect(repo.readAcademicBundle().progreso).toEqual({});
+        expect(repo.getSyncMeta()).toBeNull();
+        expect(repo.getRecoveryBackup()).toBeNull();
 
-        // 2. Inicia sesión Cuenta B en el mismo navegador -> detecta account_mismatch
+        // Cuenta B se carga desde Firestore sin conciliar contra los datos de A.
         const cloudB = await fetchCloudBundle('uid-B', { fetchUserDoc: engine.fetchUserDoc });
-        const conciliation = evaluarConciliacionSync({
-            localBundle: repo.readAcademicBundle(),
+        const adoptedB = adoptRemoteSnapshot('uid-B', {
             remoteBundle: cloudB.bundle,
-            currentUid: 'uid-B',
-            lastSyncedUid: repo.getSyncMeta()?.lastSyncedUid,
-            remoteSyncRevision: cloudB.syncRevision,
-        });
-        expect(conciliation.outcome).toBe('account_mismatch');
-
-        state = transitionSyncState(state, { type: 'CONCILIATION_EVALUATED', conciliation });
-        expect(state.status).toBe(SYNC_STATUS.ACCOUNT_MISMATCH);
-
-        // 3. Cuenta B elige explícitamente conservar los datos de este dispositivo
-        claimLocalSnapshotForAccount('uid-B', {
-            baseRevision: cloudB.syncRevision,
+            remoteRevision: cloudB.syncRevision,
+            silent: true,
             storage: repo,
         });
-        state = transitionSyncState(state, {
-            type: 'CONFLICT_RESOLVED_LOCAL',
-            localHash: computeBundleHash(repo.readAcademicBundle()),
-            baseRevision: cloudB.syncRevision,
-            currentUid: 'uid-B',
-        });
-        expect(state.status).toBe(SYNC_STATUS.PENDING);
-        expect(state.lastSyncedUid).toBe('uid-B');
-        expect(state.syncRevision).toBe(1);
-
-        // 4. Cuenta B recarga la pestaña ANTES de subir -> debe permanecer `pending` (NO volver a `account_mismatch`!)
-        const reloadedRepo = createStorageRepository(shared);
-        const reloadedState = createInitialSyncState({
-            isOnline: true,
-            currentUid: 'uid-B',
-            localBundle: reloadedRepo.readAcademicBundle(),
-            meta: reloadedRepo.getSyncMeta(),
-        });
-        expect(reloadedState.status).toBe(SYNC_STATUS.PENDING);
-        expect(reloadedState.syncRevision).toBe(1);
-        expect(reloadedState.lastSyncedUid).toBe('uid-B');
-
-        // 5. Cuenta B guarda en la nube -> sube v1 -> v2 en uid-B y la nube de uid-A sigue intacta en v3
-        const uploadB = await uploadAcademicSnapshot('uid-B', {
-            expectedRevision: reloadedState.syncRevision,
-            storage: reloadedRepo,
-            commitFn: (uid, bundle, opts) =>
-                commitAcademicBundleTransaction(uid, bundle, { ...opts, deps: engine.createDeps() }),
-        });
-        expect(uploadB.status).toBe('synced');
-        expect(uploadB.syncRevision).toBe(2);
-        expect(engine.docs.get('uid-B').progreso['17.14']).toEqual({ '11071': 'Aprobado' });
+        expect(adoptedB.ok).toBe(true);
+        expect(repo.getSyncMeta()?.lastSyncedUid).toBe('uid-B');
+        expect(repo.getProgreso('17.14')).toEqual({ '11072': 'Regular' });
         expect(engine.docs.get('uid-A').syncRevision).toBe(3);
         expect(engine.docs.get('uid-A').progreso['17.14']).toEqual({ '11071': 'Aprobado' });
+    });
+
+    it('una sincronización que termina después del logout no vuelve a crear metadatos locales', async () => {
+        const repo = createStorageRepository(createSharedStorage());
+        repo.setProgreso('17.14', { '11071': 'Aprobado' }, { silent: true });
+        let sessionActive = true;
+        let finishCommit;
+        const upload = uploadAcademicSnapshot('uid-A', {
+            storage: repo,
+            isSessionActive: () => sessionActive,
+            commitFn: () => new Promise((resolve) => { finishCommit = resolve; }),
+        });
+
+        sessionActive = false;
+        repo.clearLocalUserData();
+        finishCommit({
+            status: 'synced',
+            syncRevision: 1,
+            uploadedHash: 'hash',
+            syncedAt: '2026-12-24T12:00:00Z',
+        });
+        const result = await upload;
+
+        expect(result.code).toBe('sync/session-ended');
+        expect(repo.getSyncMeta()).toBeNull();
+        expect(repo.readAcademicBundle().progreso).toEqual({});
     });
 });

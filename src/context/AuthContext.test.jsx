@@ -3,6 +3,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, waitFor, fireEvent, cleanup } from '@testing-library/react';
 import storageRepository, { STORAGE_KEYS } from '../services/storageRepository';
+import { auth } from '../services/firebase';
 import {
     SYNC_STATUS,
     buildExportBackupPayload,
@@ -61,7 +62,7 @@ vi.mock('../services/dbService', () => ({
     deleteUserCloudData: (...args) => mockDeleteUserCloudData(...args),
 }));
 
-// Mantenemos adoptRemoteSnapshot y claimLocalSnapshotForAccount REALES de syncService
+// Mantenemos adoptRemoteSnapshot real para verificar efectos locales de sincronización.
 vi.mock('../services/syncService', async () => {
     const actual = await vi.importActual('../services/syncService');
     return {
@@ -97,6 +98,7 @@ vi.mock('@heroui/react', () => ({
 }));
 
 import { AuthProvider, useAuth } from './AuthContext';
+import { createSessionClearSignal, parseSessionClearSignal, getSessionClearSignalStorageKey } from '../utils/sessionClearSignal';
 import SyncModal from '../components/SyncModal';
 import SyncStatusMenu from '../components/Sync/SyncStatusMenu';
 
@@ -104,6 +106,16 @@ function createActiveSession() {
     window.localStorage.setItem(
         'auth_session',
         JSON.stringify({ expiry: Date.now() + 60 * 60 * 1000, rememberMe: true }),
+    );
+}
+
+function emitSessionClearSignal({ reason, previousUid, targetUid = null }) {
+    const emitted = storageRepository.clearLocalUserData({ reason, previousUid, targetUid });
+    window.dispatchEvent(
+        new StorageEvent('storage', {
+            key: emitted.key,
+            newValue: emitted.value,
+        }),
     );
 }
 
@@ -134,6 +146,7 @@ function AuthHarness({ onAuth }) {
             <span data-testid="sync-online">{String(ctx.syncState.isOnline)}</span>
             <span data-testid="sync-revision">{String(ctx.syncState.syncRevision)}</span>
             <span data-testid="show-modal">{String(ctx.showSyncModal)}</span>
+            <span data-testid="loading">{String(ctx.loading)}</span>
             <span data-testid="has-backup">{String(Boolean(ctx.recoveryBackup))}</span>
             <span data-testid="alias">{ctx.userData?.config?.alias || ''}</span>
         </div>
@@ -159,6 +172,7 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
     beforeEach(() => {
         vi.clearAllMocks();
         window.localStorage.clear();
+        auth.currentUser = null;
         authObserverCallback = null;
         mockGetUserRole.mockResolvedValue('user');
         mockLogout.mockResolvedValue(undefined);
@@ -175,6 +189,12 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
     it('al iniciar sesión con datos divergentes NO sobrescribe localStorage, abre SyncModal y al elegir nube crea backup de recuperación', async () => {
         createActiveSession();
         storageRepository.setProgreso('17.14', { '11071': 'Aprobado' }, { silent: true });
+        storageRepository.setSyncMeta({
+            syncRevision: 5,
+            lastSyncedHash: null,
+            lastSyncedUid: 'uid-1',
+            lastSyncedAt: null,
+        }, { silent: true });
 
         const remoteBundle = {
             progreso: { '17.14': { '11071': 'Aprobado', '11072': 'Promocionado' } },
@@ -217,9 +237,10 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
         });
     });
 
-    it('al cambiar de cuenta (account_mismatch) muestra el diálogo específico de identidad y al conservar localmente reasigna propiedad sin perder datos', async () => {
+    it('al iniciar otra cuenta descarta los datos locales y carga únicamente los datos remotos de la cuenta nueva', async () => {
         createActiveSession();
         storageRepository.setProgreso('17.14', { '11071': 'Aprobado' }, { silent: true });
+        storageRepository.setPlanActivo('17.14', { silent: true });
         storageRepository.setSyncMeta(
             {
                 syncRevision: 3,
@@ -236,7 +257,13 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
             cursada: {},
             simulaciones: {},
         };
-        mockFetchCloudBundle.mockResolvedValue(makeCloudResponse(cloudB, 2));
+        mockFetchCloudBundle.mockResolvedValue(
+            makeCloudResponse(cloudB, 2, {
+                uid: 'uid-cuenta-B',
+                syncRevision: 2,
+                config: { planActivo: '20.08' },
+            }),
+        );
 
         renderWithAuth();
 
@@ -244,23 +271,251 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
             await authObserverCallback({ uid: 'uid-cuenta-B', email: 'cuentab@unlu.edu.ar' });
         });
 
-        expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.ACCOUNT_MISMATCH);
-        expect(screen.getByText('Datos de otra cuenta en este dispositivo')).toBeTruthy();
-
-        // Elegir conservar localmente y subir más tarde
-        await act(async () => {
-            fireEvent.click(
-                screen.getByRole('button', { name: /Conservar este dispositivo y subir más tarde/i }),
-            );
-        });
-
         await waitFor(() => {
-            expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.PENDING);
+            expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.SYNCED);
         });
         expect(screen.getByTestId('show-modal').textContent).toBe('false');
         expect(storageRepository.getSyncMeta()?.lastSyncedUid).toBe('uid-cuenta-B');
         expect(storageRepository.getSyncMeta()?.syncRevision).toBe(2);
-        expect(storageRepository.getProgreso('17.14')).toEqual({ '11071': 'Aprobado' });
+        expect(storageRepository.getProgreso('17.14')).toEqual({ '11074': 'Regular' });
+        expect(storageRepository.getPlanActivo()).toBe('20.08');
+        expect(storageRepository.getRecoveryBackup()).toBeNull();
+    });
+
+    it('una señal de limpieza A→B no invalida B aunque llegue antes de finalizar su consulta', async () => {
+        const oldBundle = {
+            progreso: { '17.14': { '11071': 'Aprobado' } },
+            progresoDetalles: {},
+            cursada: {},
+            simulaciones: {},
+        };
+        const newBundle = {
+            progreso: { '20.08': { '21001': 'Regular' } },
+            progresoDetalles: {},
+            cursada: {},
+            simulaciones: {},
+        };
+        storageRepository.setProgreso('17.14', oldBundle.progreso['17.14'], { silent: true });
+        storageRepository.setPlanActivo('17.14', { silent: true });
+        storageRepository.setSyncMeta({
+            syncRevision: 4,
+            lastSyncedHash: computeBundleHash(oldBundle),
+            lastSyncedUid: 'uid-A',
+            lastSyncedAt: null,
+        }, { silent: true });
+        mockFetchCloudBundle.mockResolvedValueOnce(makeCloudResponse(oldBundle, 4));
+        const authBox = renderWithAuth();
+        const userA = { uid: 'uid-A', email: 'a@unlu.edu.ar' };
+        auth.currentUser = userA;
+        await act(async () => { await authObserverCallback(userA); });
+
+        let resolveB;
+        mockFetchCloudBundle.mockReturnValueOnce(
+            new Promise((resolve) => { resolveB = resolve; }),
+        );
+        const userB = { uid: 'uid-B', email: 'b@unlu.edu.ar' };
+        auth.currentUser = userB;
+        let switchRequest;
+        act(() => { switchRequest = authObserverCallback(userB); });
+        const identitySignal = createSessionClearSignal({
+            reason: 'identity-change', previousUid: 'uid-A', targetUid: 'uid-B',
+        });
+        const parsedIdentitySignal = parseSessionClearSignal(identitySignal);
+        expect(parsedIdentitySignal.reason).toBe('identity-change');
+
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent('storage', {
+                key: getSessionClearSignalStorageKey(parsedIdentitySignal.signalId),
+                newValue: identitySignal,
+            }));
+        });
+        expect(authBox.current.user?.uid).toBe('uid-B');
+        expect(authBox.current.isAuthenticated).toBe(true);
+        expect(authBox.current.loading).toBe(true);
+        expect(storageRepository.readAcademicBundle().progreso).toEqual({});
+        expect(storageRepository.getPlanActivo()).toBeNull();
+
+        resolveB(makeCloudResponse(newBundle, 1, {
+            uid: 'uid-B',
+            syncRevision: 1,
+            config: { planActivo: '20.08' },
+        }));
+        await act(async () => { await switchRequest; });
+        expect(authBox.current.user?.uid).toBe('uid-B');
+        expect(authBox.current.loading).toBe(false);
+        expect(storageRepository.getProgreso('20.08')).toEqual({ '21001': 'Regular' });
+        expect(storageRepository.getProgreso('17.14')).toBeNull();
+    });
+
+    it('logout borra datos académicos, respaldo y metadatos, conserva preferencias y no permite que una consulta pendiente los restaure', async () => {
+        const oldBundle = {
+            progreso: { '17.14': { '11071': 'Aprobado' } },
+            progresoDetalles: {},
+            cursada: {},
+            simulaciones: {},
+        };
+        storageRepository.setProgreso('17.14', oldBundle.progreso['17.14'], { silent: true });
+        storageRepository.setSyncMeta({
+            syncRevision: 4,
+            lastSyncedHash: computeBundleHash(oldBundle),
+            lastSyncedUid: 'uid-cuenta-A',
+            lastSyncedAt: '2026-11-19T12:00:00Z',
+        }, { silent: true });
+        storageRepository.saveRecoveryBackup(oldBundle, { sourceUid: 'uid-cuenta-A' });
+        storageRepository.setPlanActivo('17.14', { silent: true });
+        storageRepository.setRaw(STORAGE_KEYS.THEME, 'dark', { silent: true });
+
+        let resolveCloud;
+        mockFetchCloudBundle.mockReturnValue(new Promise((resolve) => { resolveCloud = resolve; }));
+        const authBox = renderWithAuth();
+        const authPending = authObserverCallback({ uid: 'uid-cuenta-A', email: 'a@unlu.edu.ar' });
+
+        await act(async () => {
+            await authBox.current.signOut();
+        });
+        expect(storageRepository.readAcademicBundle().progreso).toEqual({});
+        expect(storageRepository.getSyncMeta()).toBeNull();
+        expect(storageRepository.getRecoveryBackup()).toBeNull();
+        expect(storageRepository.getPlanActivo()).toBeNull();
+        expect(storageRepository.getRaw(STORAGE_KEYS.THEME)).toBe('dark');
+
+        resolveCloud(makeCloudResponse(oldBundle, 4));
+        await act(async () => { await authPending; });
+        expect(storageRepository.readAcademicBundle().progreso).toEqual({});
+        expect(storageRepository.getSyncMeta()).toBeNull();
+    });
+
+    it('logout limpia datos locales aunque Firebase Auth rechace cerrar la sesión', async () => {
+        storageRepository.setProgreso('17.14', { '11071': 'Aprobado' }, { silent: true });
+        storageRepository.setPlanActivo('17.14', { silent: true });
+        storageRepository.setSyncMeta({
+            syncRevision: 2,
+            lastSyncedHash: 'hash',
+            lastSyncedUid: 'uid-A',
+            lastSyncedAt: null,
+        }, { silent: true });
+        storageRepository.saveRecoveryBackup({ progreso: { '17.14': { '11071': 'Aprobado' } } });
+        mockLogout.mockRejectedValueOnce(new Error('auth/network-request-failed'));
+        const authBox = renderWithAuth();
+
+        await act(async () => { await authBox.current.signOut(); });
+
+        expect(authBox.current.isAuthenticated).toBe(false);
+        expect(storageRepository.readAcademicBundle().progreso).toEqual({});
+        expect(storageRepository.getPlanActivo()).toBeNull();
+        expect(storageRepository.getSyncMeta()).toBeNull();
+        expect(storageRepository.getRecoveryBackup()).toBeNull();
+    });
+
+    it('la señal de otra pestaña libera loading y una consulta antigua no afecta la sesión nueva', async () => {
+        const oldBundle = {
+            progreso: { '17.14': { '11071': 'Aprobado' } },
+            progresoDetalles: {},
+            cursada: {},
+            simulaciones: {},
+        };
+        const newBundle = {
+            progreso: { '20.08': { '21001': 'Regular' } },
+            progresoDetalles: {},
+            cursada: {},
+            simulaciones: {},
+        };
+        storageRepository.setProgreso('17.14', oldBundle.progreso['17.14'], { silent: true });
+        storageRepository.setPlanActivo('17.14', { silent: true });
+        storageRepository.setSyncMeta({
+            syncRevision: 4,
+            lastSyncedHash: computeBundleHash(oldBundle),
+            lastSyncedUid: 'uid-A',
+            lastSyncedAt: null,
+        }, { silent: true });
+
+        let resolveOldQuery;
+        let resolveNewQuery;
+        mockFetchCloudBundle.mockImplementation((uid) => new Promise((resolve) => {
+            if (uid === 'uid-A') resolveOldQuery = resolve;
+            else resolveNewQuery = resolve;
+        }));
+        const authBox = renderWithAuth();
+
+        let oldRequest;
+        act(() => { oldRequest = authObserverCallback({ uid: 'uid-A', email: 'a@unlu.edu.ar' }); });
+        expect(authBox.current.loading).toBe(true);
+
+        await act(async () => emitSessionClearSignal({ reason: 'logout', previousUid: 'uid-cuenta-A' }));
+        expect(authBox.current.isAuthenticated).toBe(false);
+        expect(authBox.current.loading).toBe(false);
+        expect(storageRepository.readAcademicBundle().progreso).toEqual({});
+
+        let newRequest;
+        act(() => { newRequest = authObserverCallback({ uid: 'uid-B', email: 'b@unlu.edu.ar' }); });
+        expect(authBox.current.isAuthenticated).toBe(true);
+        expect(authBox.current.loading).toBe(true);
+
+        resolveOldQuery(makeCloudResponse(oldBundle, 4));
+        await act(async () => { await oldRequest; });
+        expect(authBox.current.user?.uid).toBe('uid-B');
+        expect(authBox.current.loading).toBe(true);
+        expect(storageRepository.readAcademicBundle().progreso).toEqual({});
+
+        resolveNewQuery(makeCloudResponse(newBundle, 1, {
+            uid: 'uid-B',
+            syncRevision: 1,
+            config: { planActivo: '20.08' },
+        }));
+        await act(async () => { await newRequest; });
+        expect(authBox.current.loading).toBe(false);
+        expect(storageRepository.getProgreso('20.08')).toEqual({ '21001': 'Regular' });
+        expect(storageRepository.getProgreso('17.14')).toBeNull();
+        expect(storageRepository.getPlanActivo()).toBe('20.08');
+    });
+
+    it('el visitante conserva sus datos locales, pero iniciar sesión no los mezcla con la cuenta', async () => {
+        storageRepository.setProgreso('17.14', { '11071': 'Visitante' }, { silent: true });
+        storageRepository.setPlanActivo('17.14', { silent: true });
+        const remote = {
+            progreso: { '17.14': { '11072': 'Regular' } },
+            progresoDetalles: {},
+            cursada: {},
+            simulaciones: {},
+        };
+        mockFetchCloudBundle.mockResolvedValue(
+            makeCloudResponse(remote, 1, {
+                uid: 'uid-cuenta-B',
+                syncRevision: 1,
+                config: { planActivo: '20.08' },
+            }),
+        );
+        const authBox = renderWithAuth();
+
+        await act(async () => { await authObserverCallback(null); });
+        expect(storageRepository.getProgreso('17.14')).toEqual({ '11071': 'Visitante' });
+        expect(storageRepository.getPlanActivo()).toBe('17.14');
+
+        await act(async () => {
+            await authObserverCallback({ uid: 'uid-cuenta-B', email: 'b@unlu.edu.ar' });
+        });
+        expect(storageRepository.getProgreso('17.14')).toEqual({ '11072': 'Regular' });
+        expect(storageRepository.getPlanActivo()).toBe('20.08');
+        expect(authBox.current.isAuthenticated).toBe(true);
+    });
+
+    it('una señal de cierre en otra pestaña descarta la copia local y el estado autenticado', async () => {
+        storageRepository.setProgreso('17.14', { '11071': 'Aprobado' }, { silent: true });
+        storageRepository.setSyncMeta({
+            syncRevision: 1,
+            lastSyncedHash: null,
+            lastSyncedUid: 'uid-cuenta-A',
+            lastSyncedAt: null,
+        }, { silent: true });
+        const authBox = renderWithAuth();
+        await act(async () => {
+            await authObserverCallback({ uid: 'uid-cuenta-A', email: 'a@unlu.edu.ar' });
+        });
+
+        await act(async () => emitSessionClearSignal({ reason: 'logout', previousUid: 'uid-A' }));
+        expect(authBox.current.isAuthenticated).toBe(false);
+        expect(storageRepository.readAcademicBundle().progreso).toEqual({});
+        expect(storageRepository.getSyncMeta()).toBeNull();
     });
 
     it('regresiones 6A.2: setSimulacionLocal guarda solo local (pasa a pending sin escribir Firestore) y refetchUserData refresca alias sin borrar progreso local', async () => {
@@ -486,6 +741,12 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
     it('importBackupJson respalda el estado actual, importa los 4 módulos y permite restaurar desde SyncStatusMenu', async () => {
         createActiveSession();
         storageRepository.setProgreso('17.14', { '11071': 'Aprobado' }, { silent: true });
+        storageRepository.setSyncMeta({
+            syncRevision: 1,
+            lastSyncedHash: null,
+            lastSyncedUid: 'uid-1',
+            lastSyncedAt: null,
+        }, { silent: true });
         mockFetchCloudBundle.mockResolvedValue(
             makeCloudResponse(
                 {
@@ -525,7 +786,7 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
                 },
                 simulaciones: { '17.14': { anioFinal: 2028 } },
             },
-            { planActivo: '17.14' },
+            { planActivo: '17.14', sourceUid: 'uid-1' },
         );
 
         let importRes;
@@ -538,7 +799,29 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
             '11071': 'Aprobado',
             '11075': 'Regular',
         });
+        const unownedPayload = buildExportBackupPayload({
+            progreso: { '17.14': { '11100': 'Aprobado' } },
+        });
+        let unownedImport;
+        act(() => {
+            unownedImport = authBox.current.importBackupJson(JSON.stringify(unownedPayload));
+        });
+        expect(unownedImport.ok).toBe(false);
         expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.PENDING);
+
+        const foreignPayload = buildExportBackupPayload(
+            { progreso: { '17.14': { '11099': 'Aprobado' } } },
+            { sourceUid: 'uid-cuenta-A' },
+        );
+        let foreignImport;
+        act(() => {
+            foreignImport = authBox.current.importBackupJson(JSON.stringify(foreignPayload));
+        });
+        expect(foreignImport.ok).toBe(false);
+        expect(storageRepository.getProgreso('17.14')).toEqual({
+            '11071': 'Aprobado',
+            '11075': 'Regular',
+        });
 
         // Restaurar la copia previa haciendo clic directo en "Restaurar copia anterior" del SyncStatusMenu
         act(() => {

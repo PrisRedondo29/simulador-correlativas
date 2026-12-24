@@ -355,7 +355,7 @@ describe('syncStateMachine - Máquina de estados pura', () => {
         expect(tab1AfterTab2Saved.lastSyncedHash).toBe(editedHash);
     });
 
-    it('al cerrar sesión conserva lastSyncedUid para detectar cambio de cuenta al volver a ingresar', () => {
+    it('al cerrar sesión descarta todos los metadatos de sincronización de la identidad anterior', () => {
         const hashA = computeBundleHash(bundleA);
         let state = createInitialSyncState({
             isOnline: true,
@@ -367,19 +367,12 @@ describe('syncStateMachine - Máquina de estados pura', () => {
 
         state = transitionSyncState(state, { type: 'SIGNED_OUT' });
         expect(state.status).toBe(SYNC_STATUS.LOCAL);
-        expect(state.lastSyncedUid).toBe('uid-A');
-
-        // Ingresa otro usuario (uid-B) en el mismo navegador
-        const conciliation = evaluarConciliacionSync({
-            localBundle: bundleA,
-            remoteBundle: {},
-            currentUid: 'uid-B',
-            lastSyncedUid: state.lastSyncedUid,
-            remoteSyncRevision: 0,
-        });
-        state = transitionSyncState(state, { type: 'CONCILIATION_EVALUATED', conciliation });
-        expect(state.status).toBe(SYNC_STATUS.ACCOUNT_MISMATCH);
-        expect(state.conflict?.reason).toBe('account_mismatch');
+        expect(state.syncRevision).toBeNull();
+        expect(state.lastSyncedUid).toBeNull();
+        expect(state.lastSyncedHash).toBeNull();
+        expect(state.lastSyncedAt).toBeNull();
+        expect(state.pendingUploadHash).toBeNull();
+        expect(state.conflict).toBeNull();
     });
 
     it('soporta exportación e importación portable en JSON rechazando archivos corruptos', () => {

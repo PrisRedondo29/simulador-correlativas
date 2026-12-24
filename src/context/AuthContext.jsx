@@ -22,7 +22,6 @@ import {
     fetchCloudBundle,
     uploadAcademicSnapshot,
     adoptRemoteSnapshot,
-    claimLocalSnapshotForAccount,
 } from '../services/syncService';
 import storageRepository, {
     STORAGE_CHANGE_EVENT,
@@ -36,10 +35,17 @@ import {
     computeBundleHash,
     createInitialSyncState,
     evaluarConciliacionSync,
+    isAcademicBundleEmpty,
     parseImportBackupPayload,
     summarizeAcademicBundle,
     transitionSyncState,
 } from '../utils/Sync/syncStateMachine';
+import {
+    getSessionClearDisposition,
+    getSessionClearSignalStorageKey,
+    parseSessionClearSignal,
+    SESSION_CLEAR_SIGNAL_KEY_PREFIX,
+} from '../utils/sessionClearSignal';
 import { AuthContext } from './authContextInstance';
 
 // ============================================================================
@@ -57,6 +63,27 @@ const isAcademicStorageKey = (key) =>
         key.startsWith('simulacion+') ||
         key.startsWith('cursada+') ||
         key === 'academic_bundle');
+
+const clearLocalDataOwnedByAnotherSession = (uid) => {
+    const meta = storageRepository.getSyncMeta();
+    const hasAcademicData = !isAcademicBundleEmpty(storageRepository.readAcademicBundle());
+    const hasLegacyAcademicBundle =
+        storageRepository.getRaw(STORAGE_KEYS.ACADEMIC_BUNDLE) !== null;
+    const hasAcademicPlan = storageRepository.getPlanActivo() !== null;
+    const hasRecoveryBackup = Boolean(storageRepository.getRecoveryBackup());
+    const belongsToAnotherSession = meta?.lastSyncedUid && meta.lastSyncedUid !== uid;
+    const isUnownedLocalData =
+        !meta?.lastSyncedUid &&
+        (hasAcademicData || hasLegacyAcademicBundle || hasAcademicPlan || hasRecoveryBackup);
+
+    if (!belongsToAnotherSession && !isUnownedLocalData) return false;
+    storageRepository.clearLocalUserData({
+        reason: 'identity-change',
+        previousUid: meta?.lastSyncedUid ?? null,
+        targetUid: uid,
+    });
+    return true;
+};
 
 const getNavigatorOnline = () =>
     typeof navigator === 'undefined' ? true : Boolean(navigator.onLine);
@@ -112,6 +139,7 @@ export function AuthProvider({ children }) {
 
     const userRef = useRef(user);
     const syncStateRef = useRef(syncState);
+    const sessionEpochRef = useRef(0);
 
     useEffect(() => {
         userRef.current = user;
@@ -144,6 +172,49 @@ export function AuthProvider({ children }) {
     useEffect(() => {
         const handleStorageEvent = (event) => {
             refreshRecoveryBackup();
+            if (
+                event?.type === 'storage' &&
+                event.key?.startsWith(SESSION_CLEAR_SIGNAL_KEY_PREFIX)
+            ) {
+                const signal = parseSessionClearSignal(event.newValue);
+                if (!signal || event.key !== getSessionClearSignalStorageKey(signal.signalId)) return;
+                const currentFirebaseUser = auth.currentUser ?? null;
+                const disposition = getSessionClearDisposition(signal, {
+                    firebaseUid: currentFirebaseUser?.uid ?? null,
+                    memoryUid: userRef.current?.uid ?? null,
+                });
+
+                if (disposition === 'preserve-current' || disposition === 'ignore') return;
+
+                sessionEpochRef.current += 1;
+                if (disposition === 'adopt-current' && currentFirebaseUser) {
+                    userRef.current = currentFirebaseUser;
+                    setUser(currentFirebaseUser);
+                    setUserData(null);
+                    setUserRole('user');
+                    setLoading(false);
+                    clearLegacySession();
+                    syncAnalyticsAuthUser(currentFirebaseUser.uid);
+                    dispatchSync({ type: 'SIGNED_OUT' });
+                    dispatchSync({
+                        type: 'REHYDRATED_FROM_STORAGE',
+                        currentUid: currentFirebaseUser.uid,
+                        localBundle: storageRepository.readAcademicBundle(),
+                        meta: storageRepository.getSyncMeta(),
+                    });
+                    return;
+                }
+
+                userRef.current = null;
+                setUser(null);
+                setUserData(null);
+                setUserRole('user');
+                setLoading(false);
+                clearLegacySession();
+                syncAnalyticsAuthUser(null);
+                dispatchSync({ type: 'SIGNED_OUT' });
+                return;
+            }
             const currentUid = userRef.current?.uid || null;
 
             // Evento nativo `storage` proviene de OTRA pestaña: rehidratamos bundle + SyncMeta reales
@@ -192,7 +263,7 @@ export function AuthProvider({ children }) {
         return subscribeStorageChanges(handleStorageEvent);
     }, [refreshRecoveryBackup]);
 
-    // --- Conciliación segura (sin borrados destructivos automáticos) ---
+    // --- Conciliación segura ---
     const reconcileWithCloud = useCallback(
         async (firebaseUser, { prefetchedCloud = null } = {}) => {
             const cloudRes = prefetchedCloud ?? (await fetchCloudBundle(firebaseUser.uid));
@@ -200,6 +271,7 @@ export function AuthProvider({ children }) {
                 setUserData(cloudRes.rawDoc);
             }
 
+            if (clearLocalDataOwnedByAnotherSession(firebaseUser.uid)) refreshRecoveryBackup();
             const localBundle = storageRepository.readAcademicBundle();
             const meta = storageRepository.getSyncMeta();
             const conciliation = evaluarConciliacionSync({
@@ -281,7 +353,7 @@ export function AuthProvider({ children }) {
                 return { conciliation, applied: false };
             }
 
-            // `conflict` o `account_mismatch`: NO se toca localStorage hasta que decida el usuario.
+            // Los conflictos de la misma identidad requieren una decisión explícita.
             dispatchSync({
                 type: 'CONCILIATION_EVALUATED',
                 conciliation,
@@ -294,9 +366,14 @@ export function AuthProvider({ children }) {
     // --- Efecto Principal: Observer de Autenticación ---
     useEffect(() => {
         const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+            const sessionEpoch = ++sessionEpochRef.current;
             setLoading(true);
             try {
                 if (firebaseUser) {
+                    // A different account (or an anonymous visitor) never inherits local data.
+                    if (clearLocalDataOwnedByAnotherSession(firebaseUser.uid)) {
+                        refreshRecoveryBackup();
+                    }
                     setUser(firebaseUser);
                     userRef.current = firebaseUser;
                     syncAnalyticsAuthUser(firebaseUser.uid);
@@ -326,18 +403,29 @@ export function AuthProvider({ children }) {
                             getUserRole(firebaseUser.uid),
                         ]);
 
+                        if (sessionEpoch !== sessionEpochRef.current) return;
+
                         setUserRole(role);
                         await reconcileWithCloud(firebaseUser, { prefetchedCloud: cloudRes });
                     }
                 } else {
+                    const previousUser = userRef.current;
                     setUser(null);
                     userRef.current = null;
+                    if (previousUser) {
+                        storageRepository.clearLocalUserData({
+                            reason: 'logout',
+                            previousUid: previousUser.uid,
+                        });
+                        refreshRecoveryBackup();
+                    }
                     setUserData(null);
                     setUserRole('user');
                     syncAnalyticsAuthUser(null);
                     dispatchSync({ type: 'SIGNED_OUT' });
                 }
             } catch (err) {
+                if (sessionEpoch !== sessionEpochRef.current) return;
                 if (import.meta.env.DEV) console.error('Error en el observer de Auth:', err);
                 logError(err, { route: 'auth/observer' });
                 setFirestoreWarning(
@@ -349,12 +437,12 @@ export function AuthProvider({ children }) {
                     errorMessage: 'No se pudo consultar el estado en la nube. Podés seguir trabajando localmente.',
                 });
             } finally {
-                setLoading(false);
+                if (sessionEpoch === sessionEpochRef.current) setLoading(false);
             }
         });
 
         return () => unsubscribeAuth();
-    }, [reconcileWithCloud]);
+    }, [reconcileWithCloud, refreshRecoveryBackup]);
 
     // --- Funciones de Autenticación ---
 
@@ -392,17 +480,24 @@ export function AuthProvider({ children }) {
     const signOut = useCallback(async () => {
         clearAuthError();
         clearFirestoreWarning();
+        const sessionUid = userRef.current?.uid ?? auth.currentUser?.uid ?? null;
+        sessionEpochRef.current += 1;
+        userRef.current = null;
+        setUser(null);
+        setUserData(null);
+        storageRepository.clearLocalUserData({ reason: 'logout', previousUid: sessionUid });
+        refreshRecoveryBackup();
+        setUserRole('user');
+        dispatchSync({ type: 'SIGNED_OUT' });
         try {
             await logout();
             if (!auth.currentUser) trackLogout();
         } catch {
-            // La limpieza de sesión local es suficiente si falla Firebase Auth
+            // Local academic data was cleared before the remote auth operation.
         } finally {
             clearLegacySession();
-            setUserRole('user');
-            dispatchSync({ type: 'SIGNED_OUT' });
         }
-    }, [clearAuthError, clearFirestoreWarning]);
+    }, [clearAuthError, clearFirestoreWarning, refreshRecoveryBackup]);
 
     // --- Escrituras locales (local-first unificado en todos los módulos) ---
 
@@ -422,11 +517,16 @@ export function AuthProvider({ children }) {
     const refetchUserData = useCallback(async () => {
         const activeUser = userRef.current;
         if (!activeUser) return null;
+        const sessionEpoch = sessionEpochRef.current;
         try {
             const [cloudDoc, role] = await Promise.all([
                 getUserData(activeUser.uid),
                 getUserRole(activeUser.uid),
             ]);
+            if (
+                sessionEpoch !== sessionEpochRef.current ||
+                userRef.current?.uid !== activeUser.uid
+            ) return null;
             if (cloudDoc) setUserData(cloudDoc);
             setUserRole(role);
             return cloudDoc;
@@ -472,6 +572,7 @@ export function AuthProvider({ children }) {
 
             const localBundle = storageRepository.readAcademicBundle();
             const uploadingHash = computeBundleHash(localBundle);
+            const sessionEpoch = sessionEpochRef.current;
             dispatchSync({ type: 'UPLOAD_STARTED', uploadingHash });
 
             const persistedMeta = storageRepository.getSyncMeta();
@@ -484,7 +585,17 @@ export function AuthProvider({ children }) {
                 expectedRevision,
                 forceOverwrite,
                 email: activeUser.email,
+                isSessionActive: () =>
+                    sessionEpoch === sessionEpochRef.current &&
+                    userRef.current?.uid === activeUser.uid,
             });
+
+            if (
+                sessionEpoch !== sessionEpochRef.current ||
+                userRef.current?.uid !== activeUser.uid
+            ) {
+                return { status: 'cancelled', code: 'sync/session-ended' };
+            }
 
             if (result.status === 'synced' && typeof result.syncRevision === 'number') {
                 dispatchSync({
@@ -557,7 +668,14 @@ export function AuthProvider({ children }) {
             }
 
             try {
+                const sessionEpoch = sessionEpochRef.current;
                 const cloudRes = await fetchCloudBundle(activeUser.uid);
+                if (
+                    sessionEpoch !== sessionEpochRef.current ||
+                    userRef.current?.uid !== activeUser.uid
+                ) {
+                    return { ok: false, cancelled: true };
+                }
                 if (cloudRes.rawDoc) {
                     setUserData(cloudRes.rawDoc);
                 }
@@ -570,6 +688,7 @@ export function AuthProvider({ children }) {
                     };
                 }
 
+                if (clearLocalDataOwnedByAnotherSession(activeUser.uid)) refreshRecoveryBackup();
                 const localBundle = storageRepository.readAcademicBundle();
                 const meta = storageRepository.getSyncMeta();
                 const conciliation = evaluarConciliacionSync({
@@ -665,6 +784,8 @@ export function AuthProvider({ children }) {
             const activeUser = userRef.current;
             const conflict = syncStateRef.current.conflict;
             if (!activeUser || !conflict) return { ok: false };
+            if (conflict.reason === 'account_mismatch') return { ok: false };
+            const sessionEpoch = sessionEpochRef.current;
 
             if (choice === 'use_remote' || choice === 'download') {
                 let remoteBundle = conflict.remoteBundle;
@@ -673,6 +794,12 @@ export function AuthProvider({ children }) {
 
                 if (!remoteBundle) {
                     const fresh = await fetchCloudBundle(activeUser.uid);
+                    if (
+                        sessionEpoch !== sessionEpochRef.current ||
+                        userRef.current?.uid !== activeUser.uid
+                    ) {
+                        return { ok: false, cancelled: true };
+                    }
                     remoteBundle = fresh.bundle;
                     remoteRevision = fresh.syncRevision;
                     remoteConfig = fresh.config;
@@ -716,9 +843,20 @@ export function AuthProvider({ children }) {
                 return { ok: true, backedUp: applyRes.backedUp };
             }
 
-            // `keep_local` o `upload_local` (y alias legacy `upload`)
+            // Los conflictos admitidos aquí pertenecen a la misma cuenta.
             const baseRevision = conflict.remoteRevision ?? 0;
-            claimLocalSnapshotForAccount(activeUser.uid, { baseRevision });
+            const currentMeta = storageRepository.getSyncMeta();
+            storageRepository.setSyncMeta(
+                {
+                    ...currentMeta,
+                    syncRevision: baseRevision,
+                    lastSyncedHash: null,
+                    lastSyncedUid: activeUser.uid,
+                    lastSyncedAt: null,
+                    unit: SYNC_UNITS.ACADEMIC,
+                },
+                { silent: true },
+            );
 
             const localHash = computeBundleHash(storageRepository.readAcademicBundle());
             dispatchSync({
@@ -790,10 +928,17 @@ export function AuthProvider({ children }) {
             if (!parsed.ok || !parsed.bundle) {
                 return { ok: false, error: parsed.error || 'Archivo de respaldo inválido.' };
             }
+            const currentUid = userRef.current?.uid ?? null;
+            if (parsed.sourceUid !== currentUid) {
+                return {
+                    ok: false,
+                    error: 'El respaldo no pertenece a esta sesión y no se puede importar.',
+                };
+            }
 
             const applyRes = storageRepository.applyRemoteBundleSafely(parsed.bundle, {
                 reason: 'manual_json_import',
-                sourceUid: userRef.current?.uid || null,
+                sourceUid: currentUid,
                 config: parsed.planActivo ? { planActivo: parsed.planActivo } : null,
             });
 
@@ -1009,7 +1154,10 @@ export function AuthProvider({ children }) {
             clearFirestoreWarning();
 
             if (effectiveClearLocal) {
-                storageRepository.clearLocalUserData();
+                storageRepository.clearLocalUserData({
+                    reason: 'logout',
+                    previousUid: activeUser.uid,
+                });
                 refreshRecoveryBackup();
             } else {
                 storageRepository.clearCloudSyncMetadata();
@@ -1049,8 +1197,7 @@ export function AuthProvider({ children }) {
         user && pendingAccountDeletion?.uid === user.uid ? pendingAccountDeletion : null;
     const showSyncModal =
         isAuthenticated &&
-        (syncState.status === SYNC_STATUS.CONFLICT ||
-            syncState.status === SYNC_STATUS.ACCOUNT_MISMATCH) &&
+        syncState.status === SYNC_STATUS.CONFLICT &&
         Boolean(syncState.conflict);
 
     const value = {

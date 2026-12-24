@@ -1059,6 +1059,7 @@ export interface ExportBackupPayload {
 export interface ParseImportBackupResult {
     ok: boolean;
     bundle?: AcademicSyncBundle;
+    sourceUid?: string | null;
     planActivo?: string | null;
     exportedAt?: string | null;
     error?: string;

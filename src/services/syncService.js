@@ -86,36 +86,6 @@ export const adoptRemoteSnapshot = (
 };
 
 /**
- * Registra en `SyncMeta` la decisión explícita del usuario de conservar los datos locales
- * frente a un `conflict` o `account_mismatch`, reasignando la propiedad al `uid` actual
- * y fijando `baseRevision` con la revisión remota conocida (sin marcarlo como sincronizado).
- * Evita que una recarga previa a la subida vuelva a disparar `account_mismatch`.
- *
- * @param {string} uid
- * @param {{
- *   baseRevision: number | null,
- *   syncUnit?: SyncUnitId,
- *   storage?: typeof storageRepository,
- * }} options
- * @returns {SyncMeta}
- */
-export const claimLocalSnapshotForAccount = (
-    uid,
-    { baseRevision, syncUnit = SYNC_UNITS.ACADEMIC, storage = storageRepository },
-) => {
-    /** @type {SyncMeta} */
-    const meta = {
-        syncRevision: baseRevision,
-        lastSyncedHash: null,
-        lastSyncedUid: uid,
-        lastSyncedAt: null,
-        unit: syncUnit,
-    };
-    storage.setSyncMeta(meta, { silent: true });
-    return meta;
-};
-
-/**
  * Lee el documento remoto del usuario y devuelve su bloque académico normalizado
  * SIN ejecutar ningún efecto secundario sobre `localStorage`.
  * Compatible con documentos legacy (sin `syncRevision`, mapas anidados o claves literales con punto).
@@ -173,6 +143,7 @@ export const fetchCloudBundle = async (uid, deps = {}) => {
  *   email?: string | null,
  *   storage?: typeof storageRepository,
  *   commitFn?: typeof commitAcademicBundleTransaction,
+ *   isSessionActive?: () => boolean,
  * }} [options]
  * @returns {Promise<UploadAcademicSnapshotResult>}
  */
@@ -184,6 +155,7 @@ export const uploadAcademicSnapshot = async (uid, options = {}) => {
         email = null,
         storage = storageRepository,
         commitFn = commitAcademicBundleTransaction,
+        isSessionActive = null,
     } = options;
 
     const snapshotBundle = canonicalizeAcademicBundle(storage.readAcademicBundle());
@@ -194,7 +166,21 @@ export const uploadAcademicSnapshot = async (uid, options = {}) => {
         forceOverwrite,
         syncUnit,
         email,
+        canCommit: isSessionActive ?? undefined,
     });
+
+    if (isSessionActive && !isSessionActive()) {
+        return {
+            ...txResult,
+            status: 'error',
+            code: 'sync/session-ended',
+            message: 'La sesión terminó antes de completar la sincronización local.',
+            snapshotHash,
+            currentLocalHash: computeBundleHash(storage.readAcademicBundle()),
+            hasConcurrentLocalEdits: true,
+            nextStatus: SYNC_STATUS.LOCAL,
+        };
+    }
 
     // Re-evaluamos el contenido local real tras el retorno de la transacción para detectar
     // modificaciones concurrentes realizadas mientras la subida estaba en vuelo.

@@ -80,6 +80,7 @@ describe('storageRepository - Persistencia centralizada y versionada', () => {
         repo.setProgresoDetalles('17.14', { M1: { notaFinal: 8 } });
         repo.setSimulacion('17.14', { anio: 2026 });
         repo.setCursada('17.14', { horarios: [], eventos: [{ id: 'ev-1' }], bitacora: [] });
+        repo.setRaw(STORAGE_KEYS.ACADEMIC_BUNDLE, JSON.stringify({ progreso: { M1: 'Aprobado' } }));
         repo.setTheme('dark');
         repo.setRaw(STORAGE_KEYS.SIDEBAR_COLLAPSED, 'true');
 
@@ -91,8 +92,57 @@ describe('storageRepository - Persistencia centralizada y versionada', () => {
         expect(repo.getProgresoDetalles('17.14')).toBeNull();
         expect(repo.getSimulacion('17.14')).toBeNull();
         expect(repo.getCursada('17.14')).toBeNull();
+        expect(repo.getRaw(STORAGE_KEYS.ACADEMIC_BUNDLE)).toBeNull();
         expect(repo.getTheme()).toBe('dark');
         expect(repo.getRaw(STORAGE_KEYS.SIDEBAR_COLLAPSED)).toBe('true');
+    });
+
+    it('clearLocalUserData elimina bundle, respaldo y metadatos sin borrar preferencias generales', () => {
+        const mem = createMemoryStorage();
+        const repo = createStorageRepository(mem);
+        repo.setProgreso('17.14', { M1: 'Aprobado' }, { silent: true });
+        repo.setSyncMeta({
+            syncRevision: 2,
+            lastSyncedHash: 'hash',
+            lastSyncedUid: 'uid-A',
+            lastSyncedAt: null,
+        }, { silent: true });
+        repo.saveRecoveryBackup({ progreso: { '17.14': { M1: 'Aprobado' } } });
+        repo.setTheme('dark');
+        repo.setPlanActivo('17.14');
+        repo.setRaw(STORAGE_KEYS.PRIVACY_CONSENT, '{"version":2}', { silent: true });
+        repo.setRaw(STORAGE_KEYS.SESSION_CLEARED, '{"previousUid":"uid-A"}', { silent: true });
+        repo.clearLocalUserData();
+
+        expect(repo.readAcademicBundle().progreso).toEqual({});
+        expect(repo.getSyncMeta()).toBeNull();
+        expect(repo.getRecoveryBackup()).toBeNull();
+        expect(repo.getPlanActivo()).toBeNull();
+        expect(repo.getTheme()).toBe('dark');
+        expect(repo.getRaw(STORAGE_KEYS.PRIVACY_CONSENT)).toBe('{"version":2}');
+        expect(repo.getRaw(STORAGE_KEYS.SESSION_CLEARED)).toBeNull();
+        expect(mem.length).toBe(2); // theme + privacy consent; no signal payload remains
+    });
+
+    it('cada emisión de limpieza tiene un identificador distinto sin depender del reloj', () => {
+        const mem = createMemoryStorage();
+        const repo = createStorageRepository(mem);
+        const firstEmission = repo.clearLocalUserData({ reason: 'logout', previousUid: 'uid-A' });
+        const firstSignal = JSON.parse(firstEmission.value);
+        expect(mem.getItem(firstEmission.key)).toBeNull();
+
+        const secondEmission = repo.clearLocalUserData({ reason: 'identity-change', previousUid: 'uid-A', targetUid: 'uid-B' });
+        const secondSignal = JSON.parse(secondEmission.value);
+
+        expect(firstSignal.reason).toBe('logout');
+        expect(firstSignal.previousUid).toBe('uid-A');
+        expect(secondSignal.reason).toBe('identity-change');
+        expect(secondSignal.previousUid).toBe('uid-A');
+        expect(secondSignal.targetUid).toBe('uid-B');
+        expect(secondSignal.signalId).not.toBe(firstSignal.signalId);
+        expect(secondEmission.key).not.toBe(firstEmission.key);
+        expect(mem.getItem(firstEmission.key)).toBeNull();
+        expect(mem.getItem(secondEmission.key)).toBeNull();
     });
 
     it('registra la versión de esquema actual con ensureSchemaVersion', () => {

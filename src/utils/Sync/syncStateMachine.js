@@ -704,6 +704,7 @@ export function parseImportBackupPayload(rawInput) {
     return {
         ok: true,
         bundle: canonicalizeAcademicBundle(rawBundle),
+        sourceUid: typeof parsed.sourceUid === 'string' ? parsed.sourceUid : null,
         planActivo: typeof parsed.planActivo === 'string' ? parsed.planActivo : null,
         exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : null,
     };
@@ -990,11 +991,14 @@ export function transitionSyncState(state, action) {
         }
 
         case 'SIGNED_OUT': {
-            // Al cerrar sesión conservamos `lastSyncedUid`, `lastSyncedHash` y `syncRevision`
-            // para detectar cambios de cuenta en el mismo dispositivo sin borrar datos locales.
+            // El logout elimina también la identidad y la revisión asociadas a la sesión anterior.
             return {
                 ...state,
                 status: SYNC_STATUS.LOCAL,
+                syncRevision: null,
+                lastSyncedHash: null,
+                lastSyncedUid: null,
+                lastSyncedAt: null,
                 pendingUploadHash: null,
                 errorCode: null,
                 errorMessage: null,
