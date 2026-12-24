@@ -784,7 +784,7 @@ export default function SettingsPage({ plan, setPlan }) {
                                                   ? 'Desactivada'
                                                   : 'Pendiente de elección'}
                                         </strong>
-                                        . Mide uso general de pantallas, funciones y rendimiento Web Vitals sin notas, DNI, legajo ni grabaciones.
+                                        . Mide uso general de pantallas, funciones y rendimiento Web Vitals. En sesiones autenticadas usa el UID de Firebase como identificador pseudónimo.
                                     </p>
                                 </div>
                                 <Switch
@@ -811,7 +811,7 @@ export default function SettingsPage({ plan, setPlan }) {
                             <div className="pt-2.5 border-t border-[#F1F5F9] dark:border-[#2A3540] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                 <div className="space-y-0.5">
                                     <p className="text-xs font-semibold text-[#1E293B] dark:text-[#F1F5F9]">
-                                        Diagnósticos técnicos (Sentry Cloud US)
+                                        Diagnósticos técnicos (Sentry)
                                     </p>
                                     <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                                         Estado actual:{' '}
@@ -822,7 +822,7 @@ export default function SettingsPage({ plan, setPlan }) {
                                                   ? 'Desactivados'
                                                   : 'Pendiente de elección'}
                                         </strong>
-                                        . Envía reportes técnicos sanitizados (tipo de error, código, ruta canónica y stack trace) ante fallos inesperados para facilitar su corrección, sin incluir datos personales ni académicos.
+                                        . Con tu consentimiento, envía tipo de error, código técnico, ruta y partes sanitizadas de la traza para investigar fallos.
                                     </p>
                                 </div>
                                 <Switch

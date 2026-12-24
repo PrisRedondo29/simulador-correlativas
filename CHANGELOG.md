@@ -12,13 +12,13 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y [
 - **Motor compartido de equivalencias (`equivalenciasUtils.js`):** soporte `AND/OR` (`anyOf`/`allOf`), distinción `confirmed`/`automatic` vs. `pending_confirmation`/`advisory` y prevención de doble cómputo (`21420` / `21279`).
 - **Diplomaturas Intracurriculares en PDF (`diplomaturasUtils.js`):** resumen de progreso de las 6 diplomaturas (Res. HCS 726/24) y hito de Analista Programador/a Universitario/a (`1888 hs`) en planillas PDF vectoriales.
 - **Sistema de Novedades (`/novedades` + `WhatsNewModal`)** y **página 404 (`NotFound.jsx`)** con `noindex, nofollow`.
-- **Aviso legal y privacidad (`/legal`):** transparencia conforme Ley N° 25.326, marca estudiantil no oficial, consentimiento explícito opt-in para **PostHog Cloud EU** (sin Autocapture, Session Replay ni Heatmaps), medición de tiempo activo estimado y eliminación integral de cuenta (reautenticación Google + Firestore + Firebase Auth).
+- **Aviso legal y privacidad (`/legal`):** información sobre analítica PostHog Cloud US y diagnósticos Sentry con consentimientos independientes, opciones separadas para adjuntar diagnóstico o UID en Contacto y límites de revocación y supresión.
 - **App instalable (PWA):** soporte de instalación en PC/celular, actualización diferida segura (`PwaUpdatePrompt`) y caché progresivo (`runtimeCaching`) para chunks de exportación/PDF.
 
 ### Cambiado
 - **Simulador de Avance v2:** incorporación de materias en estado `Cursando` en el cuatrimestre actual sin consolidarlas ni duplicarlas, simulación híbrida `17.13 → 17.14` y vista de malla/grafo mejorada.
 - **Sincronización transaccional (`syncStateMachine.js`, `dbService.js`):** control optimista `syncRevision`, detección de conflictos, copias de recuperación locales, exportación/importación JSON y saneamiento automático de configuraciones legacy en Firestore.
-- **Migración de Analytics:** reemplazo completo de Firebase Analytics/GA4 por **PostHog Cloud EU** detrás de fachada centralizada Zero-PII y exclusión estricta de entornos de test (`VITEST`).
+- **Migración de Analytics:** reemplazo de Firebase Analytics/GA4 por PostHog Cloud US bajo consentimiento explícito. En sesiones autenticadas que aceptaron analítica, el UID de Firebase se usa como identificador pseudónimo.
 - **Centro de Ayuda y FAQ:** ampliación integral de `FAQSection.jsx` por categorías cubriendo SAWeb, Mi Agenda, Estadísticas, Simulador, Planes, PDF, PWA, Sincronización y Privacidad.
 
 ### Corregido

@@ -45,6 +45,8 @@ describe('FAQSection - Preguntas frecuentes ampliadas 2.0.0', () => {
         expect(screen.getByText(/sección Estadísticas/i)).toBeTruthy();
         expect(screen.getByText(/Diplomaturas Intracurriculares/i)).toBeTruthy();
         expect(screen.getByText(/PostHog.*consentimiento/i)).toBeTruthy();
+        expect(screen.getByText(/UID de Firebase.*identificador pseudónimo/i)).toBeTruthy();
+        expect(screen.queryByText(/PostHog Cloud EU/i)).toBeNull();
 
         // Filtrar por categoría Cuenta, PWA y Privacidad
         fireEvent.click(screen.getByRole('button', { name: /Cuenta, PWA y Privacidad/i }));

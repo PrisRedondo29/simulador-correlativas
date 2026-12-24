@@ -157,7 +157,7 @@ export const RELEASES = [
                         title: 'Aviso Legal (Ley 25.326), Borrado de Cuenta y Opt-in',
                         badge: 'Nuevo',
                         description:
-                            'Nueva página /legal con detalle transparente de datos, eliminación integral de cuenta en Firebase y métricas opcionales en PostHog EU solo bajo consentimiento explícito.',
+                            'Nueva página /legal con información sobre datos, eliminación de cuenta Firebase y analítica PostHog Cloud US bajo consentimiento explícito.',
                         route: '/legal',
                         ctaLabel: 'Leer Aviso Legal',
                         icon: 'fa-scale-balanced',

@@ -98,7 +98,7 @@ const faqData = [
         id: 'privacidad-posthog',
         category: 'cuenta',
         question: '¿Qué datos de uso recopila la aplicación y cómo funciona el consentimiento?',
-        answer: 'Las métricas de uso con PostHog (alojado en PostHog Cloud EU) son opcionales y funcionan bajo consentimiento explícito (opt-in): si rechazás o no aceptás, no se envían eventos analíticos. Nunca se envían notas, DNI, legajos ni grabaciones de pantalla, y podés activar o desactivar esta preferencia en cualquier momento desde Configuración o revisar el detalle en Aviso legal y privacidad.',
+        answer: 'PostHog se usa para analítica y solo se activa con tu consentimiento. Si aceptás con una sesión iniciada, tu UID de Firebase funciona como identificador pseudónimo. Sentry se usa para diagnósticos técnicos con una opción de consentimiento independiente. Podés cambiar ambas preferencias desde Configuración. Revocar una preferencia detiene futuras capturas, pero no elimina automáticamente lo ya enviado.',
         icon: 'fa-user-shield',
     },
     {

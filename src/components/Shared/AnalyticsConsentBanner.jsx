@@ -13,7 +13,7 @@ import { subscribeStorageChanges } from '../../services/storageRepository';
 /**
  * Banner discreto y no bloqueante para consentimiento modular opt-in v2.0.0:
  *  - `analytics`: Analítica de uso del producto (PostHog Cloud US).
- *  - `diagnostics`: Diagnósticos técnicos de errores (Sentry Cloud US).
+ *  - `diagnostics`: Diagnósticos técnicos de errores (Sentry).
  *
  * Principios UX y privacidad:
  *  - Se muestra mientras alguna categoría esté en `'pending'`.
@@ -111,7 +111,7 @@ export default function AnalyticsConsentBanner() {
                         Preferencias de privacidad y mejoras (v2.0.0)
                     </p>
                     <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-                        Podés elegir si autorizás métricas de uso (PostHog US) y diagnósticos técnicos de errores (Sentry US). Nunca incluyen notas, DNI, legajo ni grabaciones. Podés cambiarlo en Configuración o leer el{' '}
+                        Podés elegir por separado si autorizás analítica de uso (PostHog Cloud US) y diagnósticos técnicos de errores (Sentry). Al revocar una opción se detienen futuras capturas, pero no se elimina lo ya enviado. Podés cambiarlo en Configuración o leer el{' '}
                         <Link to="/legal" className="font-semibold text-[#005A36] dark:text-[#6EE7B7] hover:underline">
                             Aviso legal y privacidad
                         </Link>
@@ -150,7 +150,7 @@ export default function AnalyticsConsentBanner() {
                     <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#2A3540] flex items-start justify-between gap-3">
                         <div className="space-y-0.5 min-w-0">
                             <p className="text-xs font-semibold text-[#1E293B] dark:text-[#F1F5F9]">
-                                Diagnósticos técnicos (Sentry US)
+                                Diagnósticos técnicos (Sentry)
                             </p>
                             <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-snug">
                                 Envía reportes técnicos sanitizados cuando ocurre un fallo inesperado para poder corregirlo.

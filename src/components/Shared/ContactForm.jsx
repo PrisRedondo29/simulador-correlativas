@@ -8,7 +8,8 @@ const ContactForm = () => {
     const { user } = useAuth();
     const [action, setAction] = useState(null);
     const [isLoading, setIsLoading] = useState(false);
-    const [includeDiagnostics, setIncludeDiagnostics] = useState(true);
+    const [includeDiagnostics, setIncludeDiagnostics] = useState(false);
+    const [includeUid, setIncludeUid] = useState(false);
     const form = useRef();
 
     const onSubmit = (e) => {
@@ -19,7 +20,7 @@ const ContactForm = () => {
         const formData = new FormData(form.current);
         const originalMessage = String(formData.get('message') || '');
 
-        let finalMessage = originalMessage;
+        const additionalInfo = [];
 
         if (includeDiagnostics) {
             // Recolectar información de diagnóstico simplificada
@@ -49,7 +50,6 @@ const ContactForm = () => {
             };
 
             const diagnostics = {
-                uid: user?.uid || 'Invitado (Sin sesión)',
                 browser: getBrowserInfo(),
                 platform: getPlatformInfo(),
                 resolution: `${window.screen.width}x${window.screen.height}`,
@@ -58,19 +58,22 @@ const ContactForm = () => {
                 timestamp: new Date().toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })
             };
 
-            const diagnosticString = `
-\n\n--- Información de Diagnóstico ---
-• UID: ${diagnostics.uid}
+            additionalInfo.push(`--- Información técnica para diagnóstico ---
 • Navegador: ${diagnostics.browser}
 • Plataforma: ${diagnostics.platform}
 • Resolución: ${diagnostics.resolution}
 • Idioma: ${diagnostics.language}
 • URL: ${diagnostics.url}
-• Fecha: ${diagnostics.timestamp}
-----------------------------------`;
-
-            finalMessage = originalMessage + diagnosticString;
+• Fecha: ${diagnostics.timestamp}`);
         }
+
+        if (includeUid && user?.uid) {
+            additionalInfo.push(`UID de Firebase: ${user.uid}`);
+        }
+
+        const finalMessage = additionalInfo.length
+            ? `${originalMessage}\n\n${additionalInfo.join('\n\n')}`
+            : originalMessage;
 
         // EmailJS sendForm usa el elemento real, por lo que para adjuntar info extra
         // sin que el usuario la vea en el campo de texto, podemos usar send()
@@ -184,21 +187,40 @@ const ContactForm = () => {
                                 type="checkbox"
                                 checked={includeDiagnostics}
                                 onChange={(e) => setIncludeDiagnostics(e.target.checked)}
+                                aria-describedby="contact-diagnostics-details"
                                 className="mt-0.5 h-4 w-4 rounded accent-[#005A36] shrink-0 cursor-pointer"
                             />
                             <label
                                 htmlFor="contact-include-diagnostics"
                                 className="font-semibold text-[#1E293B] dark:text-[#F1F5F9] cursor-pointer leading-snug"
                             >
-                                Adjuntar información técnica de diagnóstico para ayudar a reproducir errores
+                                Compartir datos técnicos para ayudar a reproducir el problema
                             </label>
                         </div>
-                        <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed pl-6">
-                            <span id="contact-diagnostics-notice">
-                                {includeDiagnostics
-                                    ? 'Al enviar se adjuntará vía EmailJS: UID de tu cuenta (si iniciaste sesión, o "Invitado"), navegador, sistema operativo, resolución de pantalla, idioma, ruta actual y fecha/hora.'
-                                    : 'No se adjuntarán datos técnicos de diagnóstico ni UID; solo se enviará tu nombre, correo y mensaje vía EmailJS.'}
-                            </span>{' '}
+                        <p id="contact-diagnostics-details" className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed pl-6">
+                            Si activás esta opción, se compartirán vía EmailJS navegador, plataforma, resolución, idioma, ruta y fecha para atender el reporte.
+                        </p>
+                        <div className="flex items-start gap-2.5 pt-1">
+                            <input
+                                id="contact-include-uid"
+                                type="checkbox"
+                                checked={includeUid}
+                                onChange={(e) => setIncludeUid(e.target.checked)}
+                                aria-describedby="contact-uid-details"
+                                className="mt-0.5 h-4 w-4 rounded accent-[#005A36] shrink-0 cursor-pointer"
+                            />
+                            <label
+                                htmlFor="contact-include-uid"
+                                className="font-semibold text-xs text-[#1E293B] dark:text-[#F1F5F9] cursor-pointer leading-snug"
+                            >
+                                Compartir mi UID de Firebase para relacionar la consulta con mi cuenta
+                            </label>
+                        </div>
+                        <p id="contact-uid-details" className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed pl-6">
+                            Si iniciaste sesión y activás esta opción, se incluirá tu UID de Firebase para relacionar el reporte con tu cuenta.
+                        </p>
+                        <p id="contact-diagnostics-notice" className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed pl-6">
+                            El mensaje se envía mediante EmailJS. Estas opciones son independientes de las preferencias de PostHog y Sentry.{' '}
                             <Link
                                 to="/legal"
                                 className="font-semibold text-[#005A36] dark:text-[#6EE7B7] hover:underline"

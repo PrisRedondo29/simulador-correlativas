@@ -8,15 +8,11 @@ const mockSend = vi.fn();
 const mockAddToast = vi.fn();
 
 vi.mock('@emailjs/browser', () => ({
-    default: {
-        send: (...args) => mockSend(...args),
-    },
+    default: { send: (...args) => mockSend(...args) },
 }));
 
 vi.mock('../../context/AuthContext', () => ({
-    useAuth: () => ({
-        user: { uid: 'user-123' },
-    }),
+    useAuth: () => ({ user: { uid: 'user-123' } }),
 }));
 
 vi.mock('@heroui/react', () => ({
@@ -24,97 +20,87 @@ vi.mock('@heroui/react', () => ({
     Card: ({ children, className }) => <div className={className}>{children}</div>,
     CardBody: ({ children, className }) => <div className={className}>{children}</div>,
     Form: React.forwardRef(({ children, onSubmit, className }, ref) => (
-        <form ref={ref} onSubmit={onSubmit} className={className}>
-            {children}
-        </form>
+        <form ref={ref} onSubmit={onSubmit} className={className}>{children}</form>
     )),
     Input: ({ name, label, type = 'text', isRequired, autoComplete, autoCorrect, autoCapitalize, spellCheck }) => (
         <div>
             <label htmlFor={`input-${name}`}>{label}</label>
-            <input
-                id={`input-${name}`}
-                name={name}
-                type={type}
-                required={Boolean(isRequired)}
-                autoComplete={autoComplete}
-                autoCorrect={autoCorrect}
-                autoCapitalize={autoCapitalize}
-                spellCheck={spellCheck}
-            />
+            <input id={`input-${name}`} name={name} type={type} required={Boolean(isRequired)} autoComplete={autoComplete}
+                autoCorrect={autoCorrect} autoCapitalize={autoCapitalize} spellCheck={spellCheck} />
         </div>
     ),
     Textarea: ({ name, label, isRequired }) => (
-        <div>
-            <label htmlFor={`textarea-${name}`}>{label}</label>
-            <textarea id={`textarea-${name}`} name={name} required={Boolean(isRequired)} />
-        </div>
+        <div><label htmlFor={`textarea-${name}`}>{label}</label><textarea id={`textarea-${name}`} name={name} required={Boolean(isRequired)} /></div>
     ),
     Button: ({ children, type = 'button', isLoading, 'aria-describedby': ariaDescribedBy, endContent }) => (
-        <button type={type} disabled={Boolean(isLoading)} aria-describedby={ariaDescribedBy}>
-            {children}
-            {endContent}
-        </button>
+        <button type={type} disabled={Boolean(isLoading)} aria-describedby={ariaDescribedBy}>{children}{endContent}</button>
     ),
 }));
 
 import ContactForm from './ContactForm';
 
-describe('ContactForm - Aviso previo y control de diagnóstico técnico', () => {
+describe('ContactForm - consentimientos opcionales para EmailJS', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mockSend.mockResolvedValue({ status: 200 });
     });
 
-    afterEach(() => {
-        cleanup();
+    afterEach(cleanup);
+
+    it('inicia ambas opciones desmarcadas y permite enviar solo el mensaje básico', async () => {
+        render(<MemoryRouter><ContactForm /></MemoryRouter>);
+
+        const diagnostics = screen.getByRole('checkbox', { name: /Compartir datos técnicos/i });
+        const uid = screen.getByRole('checkbox', { name: /Compartir mi UID de Firebase/i });
+        expect(diagnostics.checked).toBe(false);
+        expect(uid.checked).toBe(false);
+        expect(screen.getByText(/Si activás esta opción, se compartirán vía EmailJS/i)).toBeTruthy();
+        expect(screen.getByText(/Si iniciaste sesión y activás esta opción, se incluirá tu UID/i)).toBeTruthy();
+        expect(screen.getByRole('link', { name: 'Aviso legal y privacidad' }).getAttribute('href')).toBe('/legal');
+
+        await submitMessage('Consulta general');
+        expect(mockSend.mock.calls[0][2].message).toBe('Consulta general');
+        expect(mockSend.mock.calls[0][2]).toEqual({ user_name: 'Ana', user_email: 'ana@ejemplo.com', message: 'Consulta general' });
     });
 
-    it('informa antes de enviar qué metadatos adjunta, enlaza /legal y respeta el opt-out', async () => {
-        render(
-            <MemoryRouter>
-                <ContactForm />
-            </MemoryRouter>,
-        );
+    it('incluye solo diagnóstico cuando se acepta esa opción', async () => {
+        render(<MemoryRouter><ContactForm /></MemoryRouter>);
+        fireEvent.click(screen.getByRole('checkbox', { name: /Compartir datos técnicos/i }));
+        await submitMessage('No funciona la exportación');
 
-        expect(document.body.textContent).toMatch(/UID de tu cuenta.*navegador.*sistema operativo/i);
-        const legalLink = screen.getByRole('link', { name: 'Aviso legal y privacidad' });
-        expect(legalLink.getAttribute('href')).toBe('/legal');
+        const message = mockSend.mock.calls[0][2].message;
+        expect(message).toContain('Información técnica para diagnóstico');
+        expect(message).toContain('Navegador:');
+        expect(message).not.toContain('UID de Firebase');
+        expect(message).not.toContain('user-123');
+    });
 
-        const diagCheckbox = screen.getByRole('checkbox', {
-            name: /Adjuntar información técnica de diagnóstico/i,
-        });
-        expect(diagCheckbox.checked).toBe(true);
+    it('incluye solo el UID cuando se acepta esa opción', async () => {
+        render(<MemoryRouter><ContactForm /></MemoryRouter>);
+        fireEvent.click(screen.getByRole('checkbox', { name: /Compartir mi UID de Firebase/i }));
+        await submitMessage('Consulta sobre mi cuenta');
 
-        const emailInput = screen.getByLabelText('Correo electrónico');
-        expect(emailInput.getAttribute('autocomplete')).toBe('email');
+        expect(mockSend.mock.calls[0][2].message).toBe('Consulta sobre mi cuenta\n\nUID de Firebase: user-123');
+        expect(mockSend.mock.calls[0][2].message).not.toContain('Navegador:');
+    });
 
-        fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Ana' } });
-        fireEvent.change(emailInput, { target: { value: 'ana@ejemplo.com' } });
-        fireEvent.change(screen.getByLabelText('Mensaje'), {
-            target: { value: 'Error al exportar planilla' },
-        });
-        fireEvent.click(screen.getByRole('button', { name: /Enviar mensaje/i }));
+    it('incluye ambos datos solo cuando se aceptan ambas opciones', async () => {
+        render(<MemoryRouter><ContactForm /></MemoryRouter>);
+        fireEvent.click(screen.getByRole('checkbox', { name: /Compartir datos técnicos/i }));
+        fireEvent.click(screen.getByRole('checkbox', { name: /Compartir mi UID de Firebase/i }));
+        await submitMessage('Reporte con contexto');
 
-        await waitFor(() => {
-            expect(mockSend).toHaveBeenCalledTimes(1);
-        });
-        expect(mockSend.mock.calls[0][2].message).toContain('--- Información de Diagnóstico ---');
-        expect(mockSend.mock.calls[0][2].message).toContain('UID: user-123');
-
-        // Al desmarcar el checkbox, no adjunta UID ni metadatos técnicos
-        fireEvent.click(diagCheckbox);
-        expect(diagCheckbox.checked).toBe(false);
-
-        fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Ana' } });
-        fireEvent.change(emailInput, { target: { value: 'ana@ejemplo.com' } });
-        fireEvent.change(screen.getByLabelText('Mensaje'), {
-            target: { value: 'Consulta general sin diagnóstico' },
-        });
-        fireEvent.click(screen.getByRole('button', { name: /Enviar mensaje/i }));
-
-        await waitFor(() => {
-            expect(mockSend).toHaveBeenCalledTimes(2);
-        });
-        expect(mockSend.mock.calls[1][2].message).toBe('Consulta general sin diagnóstico');
+        const message = mockSend.mock.calls[0][2].message;
+        expect(message).toContain('Información técnica para diagnóstico');
+        expect(message).toContain('Navegador:');
+        expect(message).toContain('UID de Firebase: user-123');
     });
 });
+
+async function submitMessage(message) {
+    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Ana' } });
+    fireEvent.change(screen.getByLabelText('Correo electrónico'), { target: { value: 'ana@ejemplo.com' } });
+    fireEvent.change(screen.getByLabelText('Mensaje'), { target: { value: message } });
+    fireEvent.click(screen.getByRole('button', { name: /Enviar mensaje/i }));
+    await waitFor(() => expect(mockSend).toHaveBeenCalled());
+}
