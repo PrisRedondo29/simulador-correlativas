@@ -1,7 +1,17 @@
+import { diagnosticAssetsPlugin, stripDistSourceMapsPlugin } from './scripts/sentryBuildPlugins.js'
+import process from 'node:process'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react-swc'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { sentryVitePlugin } from '@sentry/vite-plugin'
+
+const hasSentryUploadConfig = Boolean(
+  process.env.SENTRY_AUTH_TOKEN &&
+    (process.env.SENTRY_ORG || 'pris-pc') &&
+    (process.env.SENTRY_PROJECT || 'mi-avance-academico')
+)
+
 
 export default defineConfig({
   plugins: [
@@ -59,6 +69,7 @@ export default defineConfig({
           'assets/vendor-utils-*.js',
           'assets/vendor-pdf-*.js',
           'assets/vendor-analytics-*.js',
+          'assets/vendor-diagnostics-*.js',
           'assets/pdf.worker*.mjs',
           'imgs/dashboard.png',
           'imgs/Priscila*',
@@ -130,6 +141,29 @@ export default defineConfig({
         enabled: false,
       },
     }),
+    ...(hasSentryUploadConfig
+      ? [
+          sentryVitePlugin({
+            org: process.env.SENTRY_ORG || 'pris-pc',
+            project: process.env.SENTRY_PROJECT || 'mi-avance-academico',
+            authToken: process.env.SENTRY_AUTH_TOKEN,
+            release: {
+              name: process.env.VITE_SENTRY_RELEASE || 'mi-avance-academico@2.0.0',
+              setCommits: false,
+              deploy: false,
+            },
+            telemetry: false,
+            errorHandler(err) {
+              console.warn('[sentryVitePlugin] Warning during sourcemap upload:', err?.message || err)
+            },
+            sourcemaps: {
+              delete: true,
+            },
+          }),
+        ]
+      : []),
+    diagnosticAssetsPlugin(),
+    stripDistSourceMapsPlugin(),
   ],
   resolve: {
     dedupe: ['react', 'react-dom'],
@@ -138,7 +172,7 @@ export default defineConfig({
     exclude: ['node_modules/**', 'dist/**', 'src/**/*.emulator.test.{js,jsx}'],
   },
   build: {
-    sourcemap: false,
+    sourcemap: hasSentryUploadConfig ? 'hidden' : false,
     chunkSizeWarningLimit: 2000,
     rollupOptions: {
       output: {
@@ -161,9 +195,14 @@ export default defineConfig({
               return 'vendor-utils';
             }
             
-            // Analítica PostHog (carga diferida tras consentimiento opt-in)
+            // Analítica PostHog (carga diferida tras consentimiento opt-in de analytics)
             if (id.includes('posthog')) {
               return 'vendor-analytics';
+            }
+
+            // Diagnósticos Sentry (carga diferida tras consentimiento opt-in de diagnostics)
+            if (id.includes('@sentry')) {
+              return 'vendor-diagnostics';
             }
 
             // Iconos

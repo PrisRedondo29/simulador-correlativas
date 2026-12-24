@@ -20,6 +20,7 @@
     "@heroui/react": "^2.8.10",
     "@heroui/system": "^2.4.27",
     "@heroui/theme": "^2.4.26",
+    "@sentry/react": "^11.20.0",
     "@tailwindcss/vite": "^4.2.1",
     "@xyflow/react": "^12.10.2",
     "firebase": "^12.11.0",
@@ -38,6 +39,7 @@
   "devDependencies": {
     "@eslint/js": "^9.39.1",
     "@firebase/rules-unit-testing": "^5.0.2",
+    "@sentry/vite-plugin": "^11.20.0",
     "@testing-library/react": "^16.3.3",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",

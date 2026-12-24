@@ -1,23 +1,20 @@
 /**
- * @fileoverview Servicio de telemetría de errores propietario con control de entorno,
- * throttling, sanitización de PII y persistencia opcional en Firestore (`app_logs`)
- * para errores críticos capturados en producción (consumibles desde el Panel Admin).
+ * @fileoverview Servicio de telemetría de errores con control de entorno,
+ * throttling, sanitización de PII y despacho a PostHog (bajo consentimiento `analytics`)
+ * y Sentry (bajo consentimiento `diagnostics`).
  *
  * Contratos de seguridad:
  *  - NUNCA lanza excepciones (fire-and-forget garantizado).
- *  - En DEV: imprime por consola de desarrollo.
- *  - En PROD / incidentes críticos (`persistToDatabase: true`): reporta a GA4 (`trackErrorGA`)
- *    y guarda un registro estructurado y sanitizado en `app_logs` (validado por `firestore.rules`).
+ *  - En DEV: imprime por consola de desarrollo con mensaje y contexto sanitizados.
+ *  - En errores/advertencias: reporta el código de catálogo a PostHog (`trackErrorGA`, sujeto a consentimiento `analytics`)
+ *    y envía diagnóstico técnico sanitizado a Sentry (`captureDiagnosticError`, sujeto a consentimiento `diagnostics`).
+ *  - Sin persistencia de errores en Cloud Firestore (`app_logs` retirado en TRA-25).
  *  - Throttling: máx. 5 reportes por ventana de 60 s (evita inundación por bucles).
  *  - PII: elimina emails, teléfonos, tokens y campos sensibles del contexto y mensaje.
  */
 
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
-import { auth, db } from './firebase';
 import { trackErrorGA } from './analyticsService';
-import storageRepository from './storageRepository';
-
-const FIRESTORE_AUTH_READY_TIMEOUT_MS = 500;
+import { captureDiagnosticError, ALLOWED_DIAGNOSTIC_ERROR_CODES } from './sentryService';
 
 // ─── Entorno ──────────────────────────────────────────────────────────────────
 const IS_DEV = import.meta.env.DEV === true;
@@ -70,6 +67,8 @@ const PII_FIELDS = new Set([
     'providerData', 'refreshToken', 'stsTokenManager',
     'accessToken', 'idToken', 'password', 'token', 'secret',
     'ip', 'ipAddress', 'creditCard', 'ssn',
+    'dni', 'legajo', 'uid', 'userId', 'user_id',
+    'alumno', 'nombre', 'apellido', 'materia', 'nota', 'notaFinal', 'rawText',
 ]);
 
 const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
@@ -115,7 +114,7 @@ export const sanitizeLogContext = (ctx) => {
 };
 
 /**
- * Sanitiza y recorta el componentStack de React para cumplir con el límite de Firestore (<= 1000 chars).
+ * Sanitiza y recorta el componentStack de React.
  * @param {string | null | undefined} stack
  * @returns {string | null}
  */
@@ -172,144 +171,19 @@ const devLog = (level, errorCode, errorMessage, context) => {
 // ─── API pública ──────────────────────────────────────────────────────────────
 
 /**
- * Sanitiza un objeto de contexto para escritura en Firestore (`app_logs`)
- * respetando estrictamente la lista blanca y los límites de `firestore.rules`.
- *
- * @param {Record<string, unknown> | null | undefined} ctx
- * @returns {Record<string, string | number | boolean | null>}
- */
-export const sanitizeFirestoreLogContext = (ctx) => {
-    /** @type {Record<string, string | number | boolean | null>} */
-    const clean = {};
-    if (!ctx || typeof ctx !== 'object') return clean;
-
-    if (typeof ctx.scope === 'string') {
-        clean.scope = sanitizeLogString(ctx.scope).trim().slice(0, 40);
-    }
-    if (typeof ctx.route === 'string') {
-        clean.route = sanitizeLogString(ctx.route).trim().slice(0, 200);
-    }
-    if (ctx.plan === null) {
-        clean.plan = null;
-    } else if (typeof ctx.plan === 'string') {
-        clean.plan = sanitizeLogString(ctx.plan).trim().slice(0, 20);
-    }
-    if (typeof ctx.source === 'string') {
-        clean.source = sanitizeLogString(ctx.source).trim().slice(0, 60);
-    }
-    if (typeof ctx.action === 'string') {
-        clean.action = sanitizeLogString(ctx.action).trim().slice(0, 60);
-    }
-    if (typeof ctx.retries === 'number' && Number.isFinite(ctx.retries)) {
-        clean.retries = Math.min(100, Math.max(0, Math.trunc(ctx.retries)));
-    }
-    if (typeof ctx.offline === 'boolean') {
-        clean.offline = ctx.offline;
-    }
-
-    return clean;
-};
-
-/**
- * Persiste de forma asíncrona y segura (fire-and-forget) un registro de error en `app_logs`
- * cumpliendo estrictamente el contrato validado por `firestore.rules`.
+ * Registra un evento de telemetría de error o advertencia en PostHog (bajo consentimiento `analytics`)
+ * y en Sentry (bajo consentimiento `diagnostics`).
+ * Fire-and-forget garantizado: nunca lanza excepciones ni persiste errores en Firestore.
  *
  * @param {{
- *   level: 'error' | 'warning',
- *   errorCode: string,
- *   errorMessage: string,
- *   route: string,
+ *   level?:          LogLevel,
+ *   errorCode?:      string,
+ *   errorMessage?:   string,
+ *   error?:          unknown,
+ *   route?:          string,
  *   componentStack?: string | null,
- *   planActivo?: string | null,
- *   uid?: string | null,
- *   context?: Record<string, unknown>,
- * }} payload
- * @param {{
- *   addDocFn?: typeof addDoc,
- *   collectionFn?: typeof collection,
- *   serverTimestampFn?: typeof serverTimestamp,
- *   firestoreDb?: typeof db,
- *   authInstance?: { currentUser?: { uid?: string | null } | null, authStateReady?: () => Promise<void> } | null,
- * }} [deps]
- * @returns {Promise<boolean>}
- */
-export const persistAppLogToFirestore = async (payload, deps = {}) => {
-    const {
-        addDocFn = addDoc,
-        collectionFn = collection,
-        serverTimestampFn = serverTimestamp,
-        firestoreDb = db,
-        authInstance = deps.firestoreDb ? null : auth,
-    } = deps;
-
-    if (!firestoreDb) return false;
-
-    try {
-        /** @type {string | null} */
-        let safeUid = null;
-        if (authInstance) {
-            if (typeof authInstance.authStateReady === 'function') {
-                try {
-                    await Promise.race([
-                        authInstance.authStateReady(),
-                        new Promise((resolve) => setTimeout(resolve, FIRESTORE_AUTH_READY_TIMEOUT_MS)),
-                    ]);
-                } catch {
-                    // Ignorar fallos al aguardar hidratación de Auth para no bloquear telemetría
-                }
-            }
-            const authUid = authInstance.currentUser?.uid;
-            safeUid = typeof authUid === 'string' && authUid.trim() ? authUid.trim() : null;
-        } else {
-            safeUid =
-                typeof payload.uid === 'string' && payload.uid.trim() ? payload.uid.trim() : null;
-        }
-
-        const safeCode = String(payload.errorCode || 'unknown').trim().slice(0, 100) || 'unknown';
-        const safeMessage = sanitizeMessage(payload.errorMessage || 'Sin detalle') || 'Sin detalle';
-        const safeRoute = String(payload.route || '/').trim().slice(0, 200) || '/';
-        const safePlan =
-            typeof payload.planActivo === 'string' && payload.planActivo.trim()
-                ? payload.planActivo.trim().slice(0, 20)
-                : null;
-        const safeStack = sanitizeComponentStack(payload.componentStack);
-        const safeContext = sanitizeFirestoreLogContext(payload.context);
-
-        const docData = {
-            level: payload.level === LOG_LEVEL.WARNING ? LOG_LEVEL.WARNING : LOG_LEVEL.ERROR,
-            errorCode: safeCode,
-            errorMessage: safeMessage,
-            route: safeRoute,
-            componentStack: safeStack,
-            planActivo: safePlan,
-            uid: safeUid,
-            context: safeContext,
-            createdAt: serverTimestampFn(),
-        };
-
-        await addDocFn(collectionFn(firestoreDb, 'app_logs'), docData);
-        return true;
-    } catch {
-        // Silencio garantizado: un fallo de red o reglas nunca debe interrumpir la aplicación.
-        return false;
-    }
-};
-
-/**
- * Registra un evento de telemetría de error o advertencia en GA4 (consola en DEV)
- * y opcionalmente lo persiste en Firestore (`app_logs`) para el Panel Admin.
- * Fire-and-forget garantizado: nunca lanza excepciones.
- *
- * @param {{
- *   level?:             LogLevel,
- *   errorCode?:         string,
- *   errorMessage?:      string,
- *   route?:             string,
- *   userId?:            string | null,
- *   componentStack?:    string | null,
- *   persistToDatabase?: boolean,
- *   context?:           Record<string, unknown>,
- *   firestoreDeps?:     Parameters<typeof persistAppLogToFirestore>[1],
+ *   reportToSentry?: boolean,
+ *   context?:        Record<string, unknown>,
  * }} params
  * @returns {void}
  */
@@ -317,12 +191,11 @@ export const writeLog = ({
     level = LOG_LEVEL.ERROR,
     errorCode = 'unknown',
     errorMessage = 'Sin detalle',
+    error = null,
     route = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/',
-    userId,
     componentStack = null,
-    persistToDatabase = false,
+    reportToSentry,
     context = {},
-    firestoreDeps,
 }) => {
     if (!canLog()) return;
 
@@ -339,22 +212,27 @@ export const writeLog = ({
             // Silencio garantizado: el log nunca debe romper la UX.
         }
 
-        if (persistToDatabase) {
-            const currentUid = auth?.currentUser?.uid ?? (userId ?? null);
-            const currentPlan = storageRepository.getPlanActivo();
-            void persistAppLogToFirestore(
-                {
+        // SE-06: Solo enviamos a Sentry errores reales (LOG_LEVEL.ERROR) o advertencias técnicas
+        // explícitamente marcadas con reportToSentry: true y código técnico distinto de 'app/warning'
+        const shouldSendToSentry = level === LOG_LEVEL.ERROR
+            ? reportToSentry !== false
+            : level === LOG_LEVEL.WARNING && reportToSentry === true &&
+              errorCode !== 'app/warning' && ALLOWED_DIAGNOSTIC_ERROR_CODES.has(errorCode);
+
+        if (shouldSendToSentry) {
+            try {
+                void captureDiagnosticError({
+                    error,
                     level: level === LOG_LEVEL.WARNING ? LOG_LEVEL.WARNING : LOG_LEVEL.ERROR,
                     errorCode,
                     errorMessage: cleanMessage,
                     route,
                     componentStack,
-                    planActivo: currentPlan,
-                    uid: currentUid,
                     context: cleanContext,
-                },
-                firestoreDeps,
-            );
+                });
+            } catch {
+                // Silencio garantizado
+            }
         }
     }
 
@@ -365,17 +243,15 @@ export const writeLog = ({
 
 /**
  * Shorthand para loguear errores desde bloques `catch` o `ErrorBoundary`.
- * Extrae solo `code` y `message` del error — nunca el objeto completo.
+ * Extrae solo `code` y `message` del error — nunca el objeto completo sin sanitizar.
  *
  * @param {unknown} err
  * @param {{
  *   route?: string,
- *   userId?: string | null,
  *   errorCode?: string,
  *   componentStack?: string | null,
- *   persistToDatabase?: boolean,
+ *   reportToSentry?: boolean,
  *   context?: Record<string, unknown>,
- *   firestoreDeps?: Parameters<typeof persistAppLogToFirestore>[1],
  * }} [opts]
  * @returns {void}
  */
@@ -386,6 +262,7 @@ export const logError = (err, opts = {}) => {
         level: LOG_LEVEL.ERROR,
         errorCode: overrideCode || code,
         errorMessage: message,
+        error: err,
         ...restOpts,
     });
 };
@@ -394,7 +271,7 @@ export const logError = (err, opts = {}) => {
  * Shorthand para advertencias no críticas.
  *
  * @param {string} message
- * @param {{ route?: string, userId?: string | null, context?: Record<string, unknown> }} [opts]
+ * @param {{ route?: string, errorCode?: string, reportToSentry?: boolean, context?: Record<string, unknown> }} [opts]
  * @returns {void}
  */
 export const logWarning = (message, opts = {}) => {

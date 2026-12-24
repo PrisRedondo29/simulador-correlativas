@@ -1,25 +1,30 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockTrackErrorGA = vi.fn();
+const mockCaptureDiagnosticError = vi.fn();
 
 vi.mock('./analyticsService', () => ({
     trackErrorGA: (...args) => mockTrackErrorGA(...args),
 }));
 
+vi.mock('./sentryService', async (importOriginal) => ({
+    ...(await importOriginal()),
+    captureDiagnosticError: (...args) => mockCaptureDiagnosticError(...args),
+}));
+
+import * as logServiceModule from './logService';
 import {
     LOG_LEVEL,
     logError,
     logWarning,
-    persistAppLogToFirestore,
     resetLogThrottle,
     sanitizeComponentStack,
-    sanitizeFirestoreLogContext,
     sanitizeLogContext,
     sanitizeLogString,
     writeLog,
 } from './logService';
 
-describe('logService - Telemetría solo GA4 con sanitización PII y throttling', () => {
+describe('logService - Telemetría PostHog y Sentry con sanitización PII, throttling y sin escrituras en Firestore', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         resetLogThrottle();
@@ -34,6 +39,12 @@ describe('logService - Telemetría solo GA4 con sanitización PII y throttling',
             email: 'secreto@unlu.edu.ar',
             token: 'abc',
             displayName: 'Nombre',
+            dni: '42987654',
+            legajo: '154321',
+            alumno: 'Juan Perez',
+            materia: '11071',
+            notaFinal: 10,
+            rawText: 'SAWEB',
             route: '/mis-materias',
             retries: 2,
             offline: true,
@@ -45,24 +56,55 @@ describe('logService - Telemetría solo GA4 con sanitización PII y throttling',
             retries: 2,
             offline: true,
         });
+
+        expect(sanitizeComponentStack('in Component tel +54 11 4444-5555')).toBe(
+            'in Component tel [PHONE]',
+        );
     });
 
-    it('envía solo código y severidad a analítica para errores y advertencias', () => {
+    it('SE-06: envía errores a PostHog y Sentry, pero excluye logWarning de Sentry por defecto salvo reportToSentry=true con código técnico autorizado', () => {
         logError({ code: 'sync/failed', message: 'Falló para user@unlu.edu.ar at file.js:12' });
         expect(mockTrackErrorGA).toHaveBeenCalledWith({
             code: 'sync/failed',
             fatal: true,
         });
+        expect(mockCaptureDiagnosticError).toHaveBeenCalledTimes(1);
+        expect(mockCaptureDiagnosticError).toHaveBeenCalledWith(
+            expect.objectContaining({
+                level: 'error',
+                errorCode: 'sync/failed',
+                errorMessage: 'Falló para [EMAIL]',
+            }),
+        );
 
+        mockCaptureDiagnosticError.mockClear();
         logWarning('Aviso con tel 11-4444-5555');
         expect(mockTrackErrorGA).toHaveBeenLastCalledWith({
             code: 'app/warning',
             fatal: false,
         });
+        expect(mockCaptureDiagnosticError).not.toHaveBeenCalled();
+
+        // Si se solicita explícitamente reportToSentry: true con código técnico autorizado, sí se envía
+        writeLog({
+            level: LOG_LEVEL.WARNING,
+            errorCode: 'sync/offline',
+            errorMessage: 'Advertencia técnica justificada',
+            reportToSentry: true,
+        });
+        expect(mockCaptureDiagnosticError).toHaveBeenCalledTimes(1);
+        expect(mockCaptureDiagnosticError).toHaveBeenCalledWith(
+            expect.objectContaining({
+                level: 'warning',
+                errorCode: 'sync/offline',
+            }),
+        );
 
         mockTrackErrorGA.mockClear();
+        mockCaptureDiagnosticError.mockClear();
         writeLog({ level: LOG_LEVEL.INFO, errorCode: 'info/test', errorMessage: 'Solo info' });
         expect(mockTrackErrorGA).not.toHaveBeenCalled();
+        expect(mockCaptureDiagnosticError).not.toHaveBeenCalled();
     });
 
     it('aplica throttling (máx. 5 reportes por ventana) para evitar tormentas de errores', () => {
@@ -70,157 +112,24 @@ describe('logService - Telemetría solo GA4 con sanitización PII y throttling',
             logError(new Error(`Error ${i}`));
         }
         expect(mockTrackErrorGA).toHaveBeenCalledTimes(5);
+        expect(mockCaptureDiagnosticError).toHaveBeenCalledTimes(5);
     });
 
-    it('persiste en app_logs de Firestore con campos sanitizados cuando persistToDatabase=true', async () => {
-        const mockAddDoc = vi.fn().mockResolvedValue({ id: 'log-1' });
-        const mockCollection = vi.fn().mockReturnValue('app_logs_ref');
-        const mockServerTimestamp = vi.fn().mockReturnValue('SERVER_TS');
-
-        const ok = await persistAppLogToFirestore(
-            {
-                level: LOG_LEVEL.ERROR,
-                errorCode: 'ui/error-boundary',
-                errorMessage: 'Fallo para alumno@unlu.edu.ar en render at App.jsx:10',
-                route: '/mis-materias',
-                componentStack: 'in MateriaCard (created by alumno@unlu.edu.ar)',
-                planActivo: '17.14',
-                uid: null,
-                context: { scope: 'page', route: '/mis-materias' },
-            },
-            {
-                addDocFn: mockAddDoc,
-                collectionFn: mockCollection,
-                serverTimestampFn: mockServerTimestamp,
-                firestoreDb: /** @type {any} */ ({}),
-            },
-        );
-
-        expect(ok).toBe(true);
-        expect(mockCollection).toHaveBeenCalledWith({}, 'app_logs');
-        expect(mockAddDoc).toHaveBeenCalledWith('app_logs_ref', {
-            level: 'error',
-            errorCode: 'ui/error-boundary',
-            errorMessage: 'Fallo para [EMAIL] en render',
-            route: '/mis-materias',
-            componentStack: 'in MateriaCard (created by [EMAIL])',
-            planActivo: '17.14',
-            uid: null,
-            context: { scope: 'page', route: '/mis-materias' },
-            createdAt: 'SERVER_TS',
-        });
-
-        expect(sanitizeComponentStack('in Component tel +54 11 4444-5555')).toBe(
-            'in Component tel [PHONE]',
-        );
-    });
-
-    it('sanitizeFirestoreLogContext filtra claves no permitidas y aplica límites de firestore.rules', () => {
-        const clean = sanitizeFirestoreLogContext({
-            scope: 'x'.repeat(80),
-            route: '/simulador?user=test@unlu.edu.ar',
-            plan: '17.14.plan-extra-largo-de-mas',
-            source: 'client-boundary',
-            action: 'render-crash',
-            retries: 150.9,
-            offline: false,
-            extraNoPermitida: 'debe-descartarse',
-            otroObjeto: { nested: true },
-        });
-
-        expect(clean).toEqual({
-            scope: 'x'.repeat(40),
-            route: '/simulador?user=[EMAIL]',
-            plan: '17.14.plan-extra-lar',
-            source: 'client-boundary',
-            action: 'render-crash',
-            retries: 100,
-            offline: false,
-        });
-
-        expect(sanitizeFirestoreLogContext({ plan: null, retries: -5, offline: 'true' })).toEqual({
-            plan: null,
-            retries: 0,
-        });
-    });
-
-    it('persistAppLogToFirestore resuelve uid desde authInstance (incluso tras authStateReady) evitando uid: null cuando hay sesión', async () => {
-        const mockAddDoc = vi.fn().mockResolvedValue({ id: 'log-auth' });
-        const mockCollection = vi.fn().mockReturnValue('app_logs_ref');
-        const mockServerTimestamp = vi.fn().mockReturnValue('SERVER_TS');
-
-        const delayedAuth = {
-            currentUser: /** @type {{ uid?: string | null } | null} */ (null),
-            authStateReady: async () => {
-                delayedAuth.currentUser = { uid: 'uid-real-123' };
-            },
-        };
-
-        const okAuth = await persistAppLogToFirestore(
-            {
-                level: LOG_LEVEL.ERROR,
-                errorCode: 'ui/error-boundary',
-                errorMessage: 'Error con usuario ya autenticado',
-                route: '/mis-materias',
-                uid: null,
-                context: { scope: 'page', extraUnknown: 'drop' },
-            },
-            {
-                addDocFn: mockAddDoc,
-                collectionFn: mockCollection,
-                serverTimestampFn: mockServerTimestamp,
-                firestoreDb: /** @type {any} */ ({}),
-                authInstance: delayedAuth,
-            },
-        );
-
-        expect(okAuth).toBe(true);
-        expect(mockAddDoc).toHaveBeenCalledWith('app_logs_ref', {
-            level: 'error',
-            errorCode: 'ui/error-boundary',
-            errorMessage: 'Error con usuario ya autenticado',
-            route: '/mis-materias',
-            componentStack: null,
-            planActivo: null,
-            uid: 'uid-real-123',
-            context: { scope: 'page' },
-            createdAt: 'SERVER_TS',
-        });
-
-        mockAddDoc.mockClear();
-        const anonAuth = {
-            currentUser: null,
-            authStateReady: async () => {},
-        };
-
-        const okAnon = await persistAppLogToFirestore(
-            {
+    it('no reporta advertencias genéricas o con códigos fuera del catálogo aunque tengan reportToSentry=true', () => {
+        for (const errorCode of ['app/warning', 'unknown', 'JuanPerez']) {
+            resetLogThrottle();
+            writeLog({
                 level: LOG_LEVEL.WARNING,
-                errorCode: 'app/warning',
-                errorMessage: 'Advertencia anónima',
-                route: '/inicio',
-                uid: 'uid-spoof',
-            },
-            {
-                addDocFn: mockAddDoc,
-                collectionFn: mockCollection,
-                serverTimestampFn: mockServerTimestamp,
-                firestoreDb: /** @type {any} */ ({}),
-                authInstance: anonAuth,
-            },
-        );
+                errorCode,
+                errorMessage: 'synthetic',
+                reportToSentry: true,
+            });
+        }
+        expect(mockCaptureDiagnosticError).not.toHaveBeenCalled();
+    });
 
-        expect(okAnon).toBe(true);
-        expect(mockAddDoc).toHaveBeenCalledWith('app_logs_ref', {
-            level: 'warning',
-            errorCode: 'app/warning',
-            errorMessage: 'Advertencia anónima',
-            route: '/inicio',
-            componentStack: null,
-            planActivo: null,
-            uid: null,
-            context: {},
-            createdAt: 'SERVER_TS',
-        });
+    it('no expone funciones de persistencia en Firestore tras retirar app_logs (TRA-25)', () => {
+        expect('persistAppLogToFirestore' in logServiceModule).toBe(false);
+        expect('sanitizeFirestoreLogContext' in logServiceModule).toBe(false);
     });
 });

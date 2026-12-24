@@ -560,18 +560,23 @@ function stopAnalytics() {
 }
 
 function handleConsentStorage(event) {
-    if ((event.key === STORAGE_KEYS.ANALYTICS_CONSENT && event.newValue !== 'accepted') ||
-        (event.key === null && getAnalyticsConsent() !== 'accepted')) {
+    if (
+        ((event.key === STORAGE_KEYS.PRIVACY_CONSENT ||
+            event.key === STORAGE_KEYS.ANALYTICS_CONSENT ||
+            event.key === null) &&
+            getAnalyticsConsent() !== 'accepted')
+    ) {
         stopAnalytics();
     }
 }
 
-/** @param {'accepted' | 'rejected'} status */
-export async function setAnalyticsConsent(status) {
-    if (status !== 'accepted' && status !== 'rejected') return;
-    storageRepository.setAnalyticsConsent(status);
-
-    if (status === 'rejected') {
+/**
+ * Sincroniza el motor de PostHog con el estado actual de la categoría `analytics`
+ * sin volver a escribir en `localStorage` cuando la escritura ya fue realizada por `privacyConsentService`.
+ * @param {'accepted' | 'rejected' | 'pending'} status
+ */
+export async function syncAnalyticsConsentState(status) {
+    if (status !== 'accepted') {
         stopAnalytics();
         return;
     }
@@ -581,6 +586,13 @@ export async function setAnalyticsConsent(status) {
     } else {
         await flushPendingEvents();
     }
+}
+
+/** @param {'accepted' | 'rejected'} status */
+export async function setAnalyticsConsent(status) {
+    if (status !== 'accepted' && status !== 'rejected') return;
+    storageRepository.setAnalyticsConsent(status);
+    await syncAnalyticsConsentState(status);
 }
 
 /**

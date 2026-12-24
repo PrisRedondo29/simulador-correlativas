@@ -26,7 +26,6 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { commitAcademicBundleTransaction } from './dbService';
-import { LOG_LEVEL, persistAppLogToFirestore } from './logService';
 
 const rulesPath = resolve(process.cwd(), process.env.FIRESTORE_RULES_PATH ?? 'firestore.rules');
 const [host, portString] = (process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8080').split(':');
@@ -193,21 +192,35 @@ describe('users: propietario y contrato de sincronización', () => {
   });
 });
 
-describe('logs: atribución, integridad y lectura', () => {
-  it('conserva reportes anónimos válidos', async () => {
-    await assertSucceeds(setDoc(doc(anonymous, 'app_logs', 'anon'), logPayload()));
+describe('logs: bloqueo de creación desde cliente y gestión administrativa histórica (TRA-25)', () => {
+  it('rechaza toda nueva creación en app_logs para usuarios anónimos, autenticados y administradores', async () => {
+    await assertFails(setDoc(doc(anonymous, 'app_logs', 'anon'), logPayload({ uid: null })));
+    await assertFails(setDoc(doc(student, 'app_logs', 'auth'), logPayload({ uid: studentId })));
+    await assertFails(setDoc(doc(admin, 'app_logs', 'admin-create'), logPayload({ uid: adminId })));
+    await assertFails(addDoc(collection(anonymous, 'app_logs'), logPayload({ uid: null })));
+    await assertFails(addDoc(collection(student, 'app_logs'), logPayload({ uid: studentId })));
   });
 
-  it('rechaza suplante de UID, campos extra y timestamp inventado', async () => {
-    await assertFails(setDoc(doc(student, 'app_logs', 'spoof'), logPayload({ uid: 'otra-persona' })));
-    await assertFails(setDoc(doc(anonymous, 'app_logs', 'extra'), logPayload({ rawDump: 'x' })));
-    await assertFails(setDoc(doc(anonymous, 'app_logs', 'fake-time'), logPayload({ createdAt: new Date('2020-01-01') })));
+  it('bloquea lectura, listado y borrado de logs históricos para usuarios no administradores', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'app_logs', 'hist-1'), logPayload({ uid: studentId }));
+    });
+
+    await assertFails(getDoc(doc(anonymous, 'app_logs', 'hist-1')));
+    await assertFails(getDoc(doc(student, 'app_logs', 'hist-1')));
+    await assertFails(getDocs(collection(anonymous, 'app_logs')));
+    await assertFails(getDocs(collection(student, 'app_logs')));
+    await assertFails(deleteDoc(doc(anonymous, 'app_logs', 'hist-1')));
+    await assertFails(deleteDoc(doc(student, 'app_logs', 'hist-1')));
   });
 
-  it('permite a admin leer/borrar logs, pero no editarlos', async () => {
-    await assertSucceeds(setDoc(doc(student, 'app_logs', 'one'), logPayload({ uid: studentId })));
+  it('permite a admin leer, listar y borrar logs históricos, pero no editarlos', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'app_logs', 'one'), logPayload({ uid: studentId }));
+    });
+
     await assertSucceeds(getDoc(doc(admin, 'app_logs', 'one')));
-    await assertFails(getDoc(doc(student, 'app_logs', 'one')));
+    await assertSucceeds(getDocs(collection(admin, 'app_logs')));
     await assertFails(updateDoc(doc(admin, 'app_logs', 'one'), { errorCode: 'CHANGED' }));
     await assertSucceeds(deleteDoc(doc(admin, 'app_logs', 'one')));
   });
@@ -399,65 +412,21 @@ describe('fase 4: cobertura negativa ampliada y flujos reales de cliente', () =>
     }));
   });
 
-  it('valida telemetría real con persistAppLogToFirestore antes y después de iniciar sesión y rechaza contextos inválidos', async () => {
-    // 1. Cliente real anónimo via persistAppLogToFirestore -> permitido
-    const anonOk = await persistAppLogToFirestore(
-      {
-        level: LOG_LEVEL.ERROR,
-        errorCode: 'ui/error-boundary',
-        errorMessage: 'Fallo anónimo para alumna@unlu.edu.ar',
-        route: '/mis-materias',
-        componentStack: 'at App',
-        planActivo: '17.14',
+  it('protege registros históricos en app_logs frente a inserción, sobrescritura o mutación desde cualquier cliente', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'app_logs', 'hist-anon'), logPayload({
         uid: null,
-        context: { scope: 'page', route: '/mis-materias', disallowedKey: 'ignored' },
-      },
-      {
-        addDocFn: addDoc,
-        collectionFn: collection,
-        serverTimestampFn: serverTimestamp,
-        firestoreDb: anonymous,
-        authInstance: { currentUser: null },
-      },
-    );
-    expect(anonOk).toBe(true);
-
-    // 2. Cliente real autenticado via persistAppLogToFirestore incluso pasando payload.uid: null y scope largo
-    const authOk = await persistAppLogToFirestore(
-      {
-        level: LOG_LEVEL.ERROR,
-        errorCode: 'ui/error-boundary',
-        errorMessage: 'Fallo autenticado',
+        context: { scope: 'page', route: '/mis-materias' },
+      }));
+      await setDoc(doc(ctx.firestore(), 'app_logs', 'hist-auth'), logPayload({
+        uid: studentId,
         route: '/simulador',
-        planActivo: '17.14',
-        uid: null,
-        context: {
-          scope: 's'.repeat(90),
-          route: '/simulador',
-          retries: 3,
-          offline: false,
-          claveInyectada: 'debe-eliminarse',
-        },
-      },
-      {
-        addDocFn: addDoc,
-        collectionFn: collection,
-        serverTimestampFn: serverTimestamp,
-        firestoreDb: student,
-        authInstance: { currentUser: { uid: studentId }, authStateReady: async () => {} },
-      },
-    );
-    expect(authOk).toBe(true);
+        context: { scope: 'page', route: '/simulador', retries: 3, offline: false },
+      }));
+    });
 
-    const logsSnap = await getDocs(collection(admin, 'app_logs'));
-    expect(logsSnap.size).toBe(2);
-    const authLog = logsSnap.docs.map((d) => d.data()).find((d) => d.route === '/simulador');
-    expect(authLog.uid).toBe(studentId);
-    expect(authLog.context.scope).toHaveLength(40);
-    expect(authLog.context.claveInyectada).toBeUndefined();
-
-    // 3. Contexto completo válido con las 7 claves permitidas -> permitido
-    await assertSucceeds(setDoc(doc(student, 'app_logs', 'full-ctx'), logPayload({
+    // Ningún actor puede crear nuevos documentos ni siquiera con el esquema de 7 claves previamente permitido
+    await assertFails(setDoc(doc(student, 'app_logs', 'full-ctx'), logPayload({
       uid: studentId,
       context: {
         scope: 'app',
@@ -469,28 +438,20 @@ describe('fase 4: cobertura negativa ampliada y flujos reales de cliente', () =>
         offline: true,
       },
     })));
+    await assertFails(setDoc(doc(anonymous, 'app_logs', 'anon-attempt'), logPayload({ uid: null })));
 
-    // 4. Contextos inválidos y atribución directa errónea por SDK -> denegados
-    await assertFails(setDoc(doc(student, 'app_logs', 'bad-auth-null'), logPayload({ uid: null })));
-    await assertFails(setDoc(doc(anonymous, 'app_logs', 'bad-anon-uid'), logPayload({ uid: studentId })));
-    await assertFails(setDoc(doc(anonymous, 'app_logs', 'bad-ctx-key'), logPayload({
-      context: { unknownKey: 'x' },
-    })));
-    await assertFails(setDoc(doc(anonymous, 'app_logs', 'bad-ctx-scope'), logPayload({
-      context: { scope: 'x'.repeat(41) },
-    })));
-    await assertFails(setDoc(doc(anonymous, 'app_logs', 'bad-ctx-retries-neg'), logPayload({
-      context: { retries: -1 },
-    })));
-    await assertFails(setDoc(doc(anonymous, 'app_logs', 'bad-ctx-retries-high'), logPayload({
-      context: { retries: 101 },
-    })));
-    await assertFails(setDoc(doc(anonymous, 'app_logs', 'bad-ctx-retries-float'), logPayload({
-      context: { retries: 1.5 },
-    })));
-    await assertFails(setDoc(doc(anonymous, 'app_logs', 'bad-ctx-offline-str'), logPayload({
-      context: { offline: 'true' },
-    })));
+    // Ningún actor (incluido admin) puede sobrescribir ni hacer merge sobre registros históricos existentes
+    await assertFails(setDoc(doc(student, 'app_logs', 'hist-auth'), logPayload({ uid: studentId }), { merge: true }));
+    await assertFails(setDoc(doc(admin, 'app_logs', 'hist-auth'), logPayload({ uid: studentId }), { merge: true }));
+    await assertFails(updateDoc(doc(admin, 'app_logs', 'hist-auth'), { route: '/modificado' }));
+
+    // Admin conserva capacidad de inspección y depuración de registros históricos
+    const logsSnap = await assertSucceeds(getDocs(collection(admin, 'app_logs')));
+    expect(logsSnap.size).toBe(2);
+    await assertSucceeds(deleteDoc(doc(admin, 'app_logs', 'hist-anon')));
+    await assertSucceeds(deleteDoc(doc(admin, 'app_logs', 'hist-auth')));
+    const afterCleanupSnap = await assertSucceeds(getDocs(collection(admin, 'app_logs')));
+    expect(afterCleanupSnap.size).toBe(0);
   });
 
   it('rechaza saltos de versión en catálogo, docs catalog_meta != index y modificaciones de no-admins', async () => {

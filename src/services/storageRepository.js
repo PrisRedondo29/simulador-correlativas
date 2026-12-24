@@ -29,9 +29,17 @@ import {
 /** @typedef {import('../types/domain').PublishedPlanSnapshot} PublishedPlanSnapshot */
 /** @typedef {import('../types/domain').PlanUpdateNotice} PlanUpdateNotice */
 /** @typedef {import('../types/domain').PendingAccountDeletionState} PendingAccountDeletionState */
+/** @typedef {import('../types/domain').PrivacyConsentCategory} PrivacyConsentCategory */
+/** @typedef {import('../types/domain').PrivacyConsentStatus} PrivacyConsentStatus */
+/** @typedef {import('../types/domain').PrivacyConsentCategories} PrivacyConsentCategories */
+/** @typedef {import('../types/domain').PrivacyConsentState} PrivacyConsentState */
 
 export const STORAGE_SCHEMA_VERSION = 3;
 export const CURRENT_ONBOARDING_VERSION = 1;
+export const CURRENT_PRIVACY_CONSENT_VERSION = 2;
+export const PRIVACY_CONSENT_CATEGORIES = Object.freeze(
+    /** @type {const} */ (['analytics', 'diagnostics']),
+);
 export const STORAGE_CHANGE_EVENT = 'unlu-storage-updated';
 const RECOVERY_BACKUP_VERSION = 1;
 
@@ -53,6 +61,7 @@ export const STORAGE_KEYS = {
     SYNC_META: 'unlu_sync_meta:v1',
     SYNC_RECOVERY_BACKUP: 'unlu_sync_recovery_backup:v1',
     PENDING_ACCOUNT_DELETION: 'unlu_pending_account_deletion:v1',
+    PRIVACY_CONSENT: 'unlu_privacy_consent:v2',
     ANALYTICS_CONSENT: 'unlu_analytics_consent:v1',
     ANALYTICS_FIRST_SEEN: 'unlu_analytics_first_seen:v1',
     LAST_SEEN_RELEASE_VERSION: 'unlu_last_seen_release_version:v1',
@@ -196,6 +205,15 @@ export function createStorageRepository(storage = getBrowserStorage()) {
         } catch {
             return false;
         }
+    };
+    const isValidPrivacyRecord = (record) => record?.version === CURRENT_PRIVACY_CONSENT_VERSION &&
+        PRIVACY_CONSENT_CATEGORIES.every(category =>
+            ['pending', 'accepted', 'rejected'].includes(record?.categories?.[category]));
+    const persistPrivacyConsent = (state, options) => {
+        const saved = setJSON(STORAGE_KEYS.PRIVACY_CONSENT, state, options);
+        // A failed write must not erase the historical rejection.
+        if (saved) remove(STORAGE_KEYS.ANALYTICS_CONSENT, { silent: true });
+        return saved;
     };
 
     /**
@@ -916,14 +934,234 @@ export function createStorageRepository(storage = getBrowserStorage()) {
 
         clearCloudSyncMetadata: () => remove(STORAGE_KEYS.SYNC_META, { silent: true }),
 
+        // --- Consentimiento modular y versionado de privacidad (v2.0.0) ---
+        /**
+         * Resuelve el estado centralizado y versionado de consentimiento (`unlu_privacy_consent:v2`)
+         * aplicando las reglas de migración desde `unlu_analytics_consent:v1`:
+         *  - Si existe un registro v2 válido, es la fuente de verdad.
+         *  - Si solo existe `unlu_analytics_consent:v1 === 'rejected'`, se respeta el rechazo previo
+         *    para ambas categorías (`analytics: 'rejected'`, `diagnostics: 'rejected'`).
+         *  - Si `unlu_analytics_consent:v1 === 'accepted'`, NO se interpreta como autorización para
+         *    Sentry ni como renovación válida en v2.0.0: ambas categorías quedan `'pending'`
+         *    (desactivadas) hasta que el usuario renueve su decisión informada en v2.0.0.
+         *
+         * @returns {PrivacyConsentState}
+         */
+        getPrivacyConsent: () => {
+            /** @type {any} */
+            const parsed = getJSON(STORAGE_KEYS.PRIVACY_CONSENT, /** @type {any} */ (null));
+            const isValidStatus = (val) =>
+                val === 'pending' || val === 'accepted' || val === 'rejected';
+
+            if (
+                parsed &&
+                typeof parsed === 'object' &&
+                parsed.version === CURRENT_PRIVACY_CONSENT_VERSION &&
+                parsed.categories &&
+                typeof parsed.categories === 'object' &&
+                isValidStatus(parsed.categories.analytics) &&
+                isValidStatus(parsed.categories.diagnostics)
+            ) {
+                return {
+                    version: CURRENT_PRIVACY_CONSENT_VERSION,
+                    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+                    categories: {
+                        analytics: parsed.categories.analytics,
+                        diagnostics: parsed.categories.diagnostics,
+                    },
+                    ...(parsed.migratedFromLegacy ? { migratedFromLegacy: true } : {}),
+                };
+            }
+
+            const legacyRaw = getRaw(STORAGE_KEYS.ANALYTICS_CONSENT, null);
+            if (legacyRaw === 'rejected') {
+                return {
+                    version: CURRENT_PRIVACY_CONSENT_VERSION,
+                    updatedAt: null,
+                    categories: {
+                        analytics: 'rejected',
+                        diagnostics: 'rejected',
+                    },
+                    migratedFromLegacy: true,
+                };
+            }
+
+            return {
+                version: CURRENT_PRIVACY_CONSENT_VERSION,
+                updatedAt: null,
+                categories: {
+                    analytics: 'pending',
+                    diagnostics: 'pending',
+                },
+                ...(legacyRaw === 'accepted' ? { migratedFromLegacy: true } : {}),
+            };
+        },
+
+        /**
+         * Persiste el estado modular de consentimiento (`v2.0.0`) y elimina la clave legacy `v1`
+         * para evitar sistemas de persistencia paralelos.
+         *
+         * @param {Partial<PrivacyConsentCategories>} nextCategories
+         * @param {StorageWriteOptions} [options]
+         * @returns {boolean}
+         */
+        setPrivacyConsent: (nextCategories, options = {}) => {
+            if (!nextCategories || typeof nextCategories !== 'object') return false;
+            const isValidStatus = (val) =>
+                val === 'pending' || val === 'accepted' || val === 'rejected';
+
+            /** @type {any} */
+            const current = getJSON(STORAGE_KEYS.PRIVACY_CONSENT, /** @type {any} */ (null));
+            const currentAnalytics =
+                isValidPrivacyRecord(current) &&
+                isValidStatus(current?.categories?.analytics)
+                    ? current.categories.analytics
+                    : getRaw(STORAGE_KEYS.ANALYTICS_CONSENT, null) === 'rejected'
+                      ? 'rejected'
+                      : 'pending';
+            const currentDiagnostics =
+                isValidPrivacyRecord(current) &&
+                isValidStatus(current?.categories?.diagnostics)
+                    ? current.categories.diagnostics
+                    : getRaw(STORAGE_KEYS.ANALYTICS_CONSENT, null) === 'rejected'
+                      ? 'rejected'
+                      : 'pending';
+
+            const analytics =
+                nextCategories.analytics !== undefined
+                    ? nextCategories.analytics
+                    : currentAnalytics;
+            const diagnostics =
+                nextCategories.diagnostics !== undefined
+                    ? nextCategories.diagnostics
+                    : currentDiagnostics;
+
+            if (!isValidStatus(analytics) || !isValidStatus(diagnostics)) {
+                return false;
+            }
+
+            /** @type {PrivacyConsentState} */
+            const nextState = {
+                version: CURRENT_PRIVACY_CONSENT_VERSION,
+                updatedAt: new Date().toISOString(),
+                categories: {
+                    analytics,
+                    diagnostics,
+                },
+            };
+            return persistPrivacyConsent(nextState, options);
+        },
+
+        /**
+         * Obtiene el estado de consentimiento de una categoría específica (`'analytics' | 'diagnostics'`).
+         * @param {PrivacyConsentCategory} category
+         * @returns {PrivacyConsentStatus}
+         */
+        getCategoryConsent: (category) => {
+            if (!PRIVACY_CONSENT_CATEGORIES.includes(category)) return 'pending';
+            /** @type {any} */
+            const parsed = getJSON(STORAGE_KEYS.PRIVACY_CONSENT, /** @type {any} */ (null));
+            const val = parsed?.categories?.[category];
+            if (
+                isValidPrivacyRecord(parsed) &&
+                (val === 'accepted' || val === 'rejected' || val === 'pending')
+            ) {
+                return val;
+            }
+            if (getRaw(STORAGE_KEYS.ANALYTICS_CONSENT, null) === 'rejected') {
+                return 'rejected';
+            }
+            return 'pending';
+        },
+
+        /**
+         * Actualiza una categoría individual de consentimiento preservando el resto.
+         * Si una categoría aún estaba en `'pending'` cuando el usuario toma una decisión explícita sobre otra,
+         * se mantiene su valor actual salvo que se indique lo contrario.
+         *
+         * @param {PrivacyConsentCategory} category
+         * @param {PrivacyConsentStatus} status
+         * @param {StorageWriteOptions} [options]
+         * @returns {boolean}
+         */
+        setCategoryConsent: (category, status, options = {}) => {
+            if (!PRIVACY_CONSENT_CATEGORIES.includes(category)) return false;
+            if (status !== 'accepted' && status !== 'rejected' && status !== 'pending') {
+                return false;
+            }
+            /** @type {any} */
+            const parsed = getJSON(STORAGE_KEYS.PRIVACY_CONSENT, /** @type {any} */ (null));
+            const isValidStatus = (val) =>
+                val === 'pending' || val === 'accepted' || val === 'rejected';
+            const legacyRejected = getRaw(STORAGE_KEYS.ANALYTICS_CONSENT, null) === 'rejected';
+
+            const currentCategories = {
+                analytics:
+                    isValidPrivacyRecord(parsed) &&
+                    isValidStatus(parsed?.categories?.analytics)
+                        ? parsed.categories.analytics
+                        : legacyRejected
+                          ? 'rejected'
+                          : 'pending',
+                diagnostics:
+                    isValidPrivacyRecord(parsed) &&
+                    isValidStatus(parsed?.categories?.diagnostics)
+                        ? parsed.categories.diagnostics
+                        : legacyRejected
+                          ? 'rejected'
+                          : 'pending',
+            };
+
+            return persistPrivacyConsent(
+                {
+                    version: CURRENT_PRIVACY_CONSENT_VERSION,
+                    updatedAt: new Date().toISOString(),
+                    categories: {
+                        ...currentCategories,
+                        [category]: status,
+                    },
+                },
+                options,
+            );
+        },
+
+        /**
+         * Indica si el banner de consentimiento debe mostrarse (cuando alguna categoría sigue `'pending'`).
+         * @returns {boolean}
+         */
+        isPrivacyConsentPending: () => {
+            /** @type {any} */
+            const parsed = getJSON(STORAGE_KEYS.PRIVACY_CONSENT, /** @type {any} */ (null));
+            if (
+                isValidPrivacyRecord(parsed) &&
+                parsed?.categories &&
+                typeof parsed.categories === 'object'
+            ) {
+                return (
+                    parsed.categories.analytics === 'pending' ||
+                    parsed.categories.diagnostics === 'pending'
+                );
+            }
+            return getRaw(STORAGE_KEYS.ANALYTICS_CONSENT, null) !== 'rejected';
+        },
+
         /**
          * Preferencia explícita de analítica no esencial (`'pending' | 'accepted' | 'rejected'`).
-         * Independiente de `posthog.reset()` y de `clearLocalUserData()`.
+         * Lee desde la fuente de verdad centralizada `unlu_privacy_consent:v2` (con migración de rechazo v1).
          * @returns {'pending' | 'accepted' | 'rejected'}
          */
         getAnalyticsConsent: () => {
+            /** @type {any} */
+            const parsed = getJSON(STORAGE_KEYS.PRIVACY_CONSENT, /** @type {any} */ (null));
+            const val = parsed?.categories?.analytics;
+            if (
+                isValidPrivacyRecord(parsed) &&
+                (val === 'accepted' || val === 'rejected' || val === 'pending')
+            ) {
+                return val;
+            }
             const raw = getRaw(STORAGE_KEYS.ANALYTICS_CONSENT);
-            if (raw === 'accepted' || raw === 'rejected') return raw;
+            if (raw === 'rejected') return 'rejected';
             return 'pending';
         },
 
@@ -935,7 +1173,79 @@ export function createStorageRepository(storage = getBrowserStorage()) {
             if (status !== 'accepted' && status !== 'rejected' && status !== 'pending') {
                 return false;
             }
-            return setRaw(STORAGE_KEYS.ANALYTICS_CONSENT, status, options);
+            /** @type {any} */
+            const parsed = getJSON(STORAGE_KEYS.PRIVACY_CONSENT, /** @type {any} */ (null));
+            const diagVal = parsed?.categories?.diagnostics;
+            const currentDiagnostics =
+                isValidPrivacyRecord(parsed) &&
+                (diagVal === 'accepted' || diagVal === 'rejected' || diagVal === 'pending')
+                    ? diagVal
+                    : getRaw(STORAGE_KEYS.ANALYTICS_CONSENT, null) === 'rejected'
+                      ? 'rejected'
+                      : 'pending';
+
+            return persistPrivacyConsent(
+                {
+                    version: CURRENT_PRIVACY_CONSENT_VERSION,
+                    updatedAt: new Date().toISOString(),
+                    categories: {
+                        analytics: status,
+                        diagnostics: currentDiagnostics,
+                    },
+                },
+                options,
+            );
+        },
+
+        /**
+         * Preferencia explícita de diagnósticos técnicos de errores (`'pending' | 'accepted' | 'rejected'`).
+         * @returns {'pending' | 'accepted' | 'rejected'}
+         */
+        getDiagnosticsConsent: () => {
+            /** @type {any} */
+            const parsed = getJSON(STORAGE_KEYS.PRIVACY_CONSENT, /** @type {any} */ (null));
+            const val = parsed?.categories?.diagnostics;
+            if (
+                isValidPrivacyRecord(parsed) &&
+                (val === 'accepted' || val === 'rejected' || val === 'pending')
+            ) {
+                return val;
+            }
+            const raw = getRaw(STORAGE_KEYS.ANALYTICS_CONSENT);
+            if (raw === 'rejected') return 'rejected';
+            return 'pending';
+        },
+
+        /**
+         * @param {'pending' | 'accepted' | 'rejected'} status
+         * @param {StorageWriteOptions} [options]
+         */
+        setDiagnosticsConsent: (status, options = {}) => {
+            if (status !== 'accepted' && status !== 'rejected' && status !== 'pending') {
+                return false;
+            }
+            /** @type {any} */
+            const parsed = getJSON(STORAGE_KEYS.PRIVACY_CONSENT, /** @type {any} */ (null));
+            const anaVal = parsed?.categories?.analytics;
+            const currentAnalytics =
+                isValidPrivacyRecord(parsed) &&
+                (anaVal === 'accepted' || anaVal === 'rejected' || anaVal === 'pending')
+                    ? anaVal
+                    : getRaw(STORAGE_KEYS.ANALYTICS_CONSENT, null) === 'rejected'
+                      ? 'rejected'
+                      : 'pending';
+
+            return persistPrivacyConsent(
+                {
+                    version: CURRENT_PRIVACY_CONSENT_VERSION,
+                    updatedAt: new Date().toISOString(),
+                    categories: {
+                        analytics: currentAnalytics,
+                        diagnostics: status,
+                    },
+                },
+                options,
+            );
         },
 
         /**

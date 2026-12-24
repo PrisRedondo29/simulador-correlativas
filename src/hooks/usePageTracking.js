@@ -6,6 +6,7 @@ import { useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { applyRouteSeo } from '../config/routeSeo';
 import { getAnalyticsConsent, trackActiveFeatureTime, trackPageView } from '../services/analyticsService';
+import { initializeConsentedProviders } from '../services/privacyConsentService';
 import { subscribeStorageChanges } from '../services/storageRepository';
 import { createActiveTimeTracker } from '../utils/analyticsActiveTime';
 
@@ -38,6 +39,7 @@ export function usePageTracking() {
             lastRecordedInteraction = 0;
         };
         syncTrackerConsent();
+        void initializeConsentedProviders();
         const unsubscribeConsent = subscribeStorageChanges(syncTrackerConsent);
 
         const handleInteraction = () => {

@@ -6,9 +6,9 @@ import { logError } from '../../services/logService';
  * ErrorBoundary institucional UNLu.
  * - Evita pantallas en blanco ante errores inesperados de renderizado.
  * - En DEV/Test (`isDev`): muestra el detalle técnico en pantalla para depuración local.
- * - En Producción (`!isDev`): oculta cualquier detalle técnico o sensible, envía
- *   automáticamente el reporte sanitizado a la base de datos (`app_logs`) para
- *   su revisión desde el Panel Admin, e invita a recargar o ir a Contacto (`/contacto`).
+ * - En Producción (`!isDev`): oculta cualquier detalle técnico o sensible, informa con
+ *   transparencia que si los diagnósticos técnicos están autorizados la aplicación puede
+ *   enviar un informe sanitizado del error, e invita a recuperar la pantalla o ir a Contacto (`/contacto`).
  */
 class ErrorBoundary extends React.Component {
     constructor(props) {
@@ -37,16 +37,17 @@ class ErrorBoundary extends React.Component {
 
     componentDidCatch(error, errorInfo) {
         if (this.isDevEnvironment()) {
-            console.error('[ErrorBoundary]', error, errorInfo);
+            console.error('[ErrorBoundary]', error);
         }
 
         const reportFn = this.props.onReportError || logError;
         reportFn(error, {
             errorCode: 'ui/error-boundary',
             componentStack: errorInfo?.componentStack || null,
-            persistToDatabase: true,
             context: {
                 scope: this.props.scope || 'app',
+                source: 'error-boundary',
+                action: 'render-crash',
             },
         });
     }
@@ -110,7 +111,7 @@ class ErrorBoundary extends React.Component {
                         role="status"
                         className="rounded-xl bg-[#F0FDF4] dark:bg-[#11241B] border border-[#005A36]/25 dark:border-[#2E8B63]/40 px-3.5 py-2.5 text-xs text-[#166534] dark:text-[#A7F3D0] leading-relaxed"
                     >
-                        El reporte del error fue enviado automáticamente para su posterior tratamiento. Podés recargar la página o escribirnos desde la pestaña de{' '}
+                        Podés intentar recuperar la pantalla o comunicarte con nosotros desde{' '}
                         <button
                             type="button"
                             onClick={this.handleGoContact}
@@ -118,7 +119,7 @@ class ErrorBoundary extends React.Component {
                         >
                             Contacto
                         </button>{' '}
-                        si querés comentarnos qué estabas haciendo.
+                        para contarnos qué ocurrió. Si autorizaste los diagnósticos técnicos, la aplicación puede enviar un informe sanitizado del error.
                     </div>
 
                     <div className="flex flex-col sm:flex-row gap-2.5 pt-1">

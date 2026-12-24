@@ -1,7 +1,10 @@
-import { describe, it, expect, vi } from 'vitest';
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import ErrorBoundary from './ErrorBoundary';
 
-describe('ErrorBoundary - Captura segura de errores de render (DEV vs PROD)', () => {
+describe('ErrorBoundary - Captura segura de errores de render y mensaje transparente (DEV vs PROD)', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
     it('deriva estado de error al recibir una excepción', () => {
         const err = new TypeError('Cannot read properties of undefined');
         const state = ErrorBoundary.getDerivedStateFromError(err);
@@ -28,7 +31,7 @@ describe('ErrorBoundary - Captura segura de errores de render (DEV vs PROD)', ()
         expect(nextState).toEqual({ hasError: false, error: null, reportSent: false });
     });
 
-    it('en componentDidCatch envía el reporte con persistToDatabase=true para el Panel Admin', () => {
+    it('en componentDidCatch envía el reporte técnico a logError sin solicitar persistencia en Firestore', () => {
         const mockReport = vi.fn();
         const instance = new ErrorBoundary({
             scope: 'page',
@@ -43,12 +46,16 @@ describe('ErrorBoundary - Captura segura de errores de render (DEV vs PROD)', ()
         expect(mockReport).toHaveBeenCalledWith(err, {
             errorCode: 'ui/error-boundary',
             componentStack: '\n    in Progreso\n    in App',
-            persistToDatabase: true,
-            context: { scope: 'page' },
+            context: {
+                scope: 'page',
+                source: 'error-boundary',
+                action: 'render-crash',
+            },
         });
+        expect(mockReport.mock.calls[0][1].persistToDatabase).toBeUndefined();
     });
 
-    it('en modo Producción (isDev=false) oculta el mensaje técnico y muestra aviso de envío + botón Contacto', () => {
+    it('en modo Producción (isDev=false) oculta el mensaje técnico, no afirma falsamente envío automático y muestra aviso condicional + botón Contacto', () => {
         const secretMsg = 'TypeError: internal token xyz_secret_123 failed';
         const prodInstance = new ErrorBoundary({
             scope: 'app',
@@ -62,7 +69,11 @@ describe('ErrorBoundary - Captura segura de errores de render (DEV vs PROD)', ()
         };
 
         const prodTree = JSON.stringify(prodInstance.render());
-        expect(prodTree).toContain('El reporte del error fue enviado automáticamente');
+        expect(prodTree).toContain('Podés intentar recuperar la pantalla o comunicarte con nosotros desde');
+        expect(prodTree).toContain(
+            'Si autorizaste los diagnósticos técnicos, la aplicación puede enviar un informe sanitizado del error.',
+        );
+        expect(prodTree).not.toContain('El reporte del error fue enviado automáticamente');
         expect(prodTree).toContain('Contacto');
         expect(prodTree).not.toContain(secretMsg);
         expect(prodTree).not.toContain('Ver detalle técnico');

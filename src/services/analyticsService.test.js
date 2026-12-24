@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import storageRepository, { STORAGE_KEYS } from './storageRepository';
 import { CURRENT_RELEASE_VERSION } from '../config/releaseNotes';
+import { updatePrivacyConsent, setPrivacyCategoryConsent } from './privacyConsentService';
 import {
     __resetAnalyticsStateForTests,
     __setAnalyticsTestOverrides,
@@ -99,6 +100,42 @@ function createFakePostHog() {
 describe('analyticsService - PostHog Cloud US, separación de entornos, consentimiento opt-in e identificación', () => {
     let fakePostHog;
     let loadPostHogMock;
+    it('v2 isolates diagnostics changes from PostHog identity, UTM/referrer and revocation', async () => {
+        window.location.href = 'http://localhost:5173/simulador?utm_source=instagram&utm_medium=social&utm_campaign=ingreso2026&dni=42987654';
+        vi.spyOn(document, 'referrer', 'get').mockReturnValue('https://example.org/private?email=synthetic@example.invalid#secret');
+        syncAnalyticsAuthUser('uid-synthetic-v2');
+        await updatePrivacyConsent({ analytics: 'rejected', diagnostics: 'accepted' });
+        await trackPageView({ path: '/simulador' });
+        expect(loadPostHogMock).not.toHaveBeenCalled();
+        await setPrivacyCategoryConsent('analytics', 'accepted');
+        await trackPageView({ path: '/mis-materias' });
+        const first = fakePostHog.sent.find(e => e.event === '$pageview');
+        expect(first.properties).toMatchObject({
+            distinct_id: 'uid-synthetic-v2', $user_id: 'uid-synthetic-v2', auth_state: 'authenticated',
+            utm_source: 'instagram', utm_medium: 'social', utm_campaign: 'ingreso2026', referrer_host: 'example.org',
+        });
+        await setPrivacyCategoryConsent('diagnostics', 'rejected');
+        await trackPageView({ path: '/estadisticas' });
+        expect(fakePostHog.reset).not.toHaveBeenCalled();
+        expect(fakePostHog.sent.at(-1).properties).toMatchObject({
+            distinct_id: 'uid-synthetic-v2', $user_id: 'uid-synthetic-v2', auth_state: 'authenticated',
+        });
+        storageRepository.setCategoryConsent('analytics', 'rejected', { silent: true });
+        window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEYS.PRIVACY_CONSENT }));
+        const count = fakePostHog.sent.length;
+        await trackPageView({ path: '/simulador' });
+        expect(fakePostHog.sent).toHaveLength(count);
+        expect(fakePostHog.opt_out_capturing).toHaveBeenCalled();
+        expect(window.localStorage.getItem('unlu_traffic_attribution:v1')).toBeNull();
+        syncAnalyticsAuthUser(null);
+        await setPrivacyCategoryConsent('analytics', 'accepted');
+        await trackPageView({ path: '/inicio' });
+        const last = fakePostHog.sent.at(-1).properties;
+        expect(last.auth_state).toBe('anonymous');
+        expect(last.$user_id).toBeUndefined();
+        expect(last.distinct_id).not.toBe('uid-synthetic-v2');
+        expect(JSON.stringify(fakePostHog.sent)).not.toMatch(/42987654|synthetic@example.invalid|private\?/);
+    });
 
     beforeEach(() => {
         window.localStorage.clear();

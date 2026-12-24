@@ -24,6 +24,30 @@ function createMemoryStorage() {
 }
 
 describe('storageRepository - Persistencia centralizada y versionada', () => {
+    it('fails closed consistently for malformed v2 records', () => {
+        const mem = createMemoryStorage();
+        const repo = createStorageRepository(mem);
+        for (const categories of [{ analytics: 'accepted' }, { diagnostics: 'accepted' }, { analytics: 'accepted', diagnostics: 'invalid' }]) {
+            mem.setItem(STORAGE_KEYS.PRIVACY_CONSENT, JSON.stringify({ version: 2, categories }));
+            expect(repo.getPrivacyConsent().categories).toEqual({ analytics: 'pending', diagnostics: 'pending' });
+            expect(repo.getAnalyticsConsent()).toBe('pending');
+            expect(repo.getDiagnosticsConsent()).toBe('pending');
+            expect(repo.getCategoryConsent('analytics')).toBe('pending');
+            expect(repo.isPrivacyConsentPending()).toBe(true);
+        }
+    });
+    it('preserves a historical rejection if writing v2 fails', () => {
+        const mem = createMemoryStorage();
+        mem.setItem(STORAGE_KEYS.ANALYTICS_CONSENT, 'rejected');
+        mem.setItem = () => { throw new Error('QuotaExceededError'); };
+        const repo = createStorageRepository(mem);
+        expect(repo.setPrivacyConsent({ analytics: 'accepted', diagnostics: 'accepted' })).toBe(false);
+        expect(repo.setCategoryConsent('diagnostics', 'accepted')).toBe(false);
+        expect(repo.setAnalyticsConsent('accepted')).toBe(false);
+        expect(repo.setDiagnosticsConsent('accepted')).toBe(false);
+        expect(mem.getItem(STORAGE_KEYS.ANALYTICS_CONSENT)).toBe('rejected');
+        expect(repo.getPrivacyConsent().categories).toEqual({ analytics: 'rejected', diagnostics: 'rejected' });
+    });
     it('lee y escribe progreso y detalles usando las claves oficiales unificadas', () => {
         const mem = createMemoryStorage();
         const repo = createStorageRepository(mem);
@@ -238,5 +262,71 @@ describe('storageRepository - Persistencia centralizada y versionada', () => {
 
         repo.resetOnboardingVersion();
         expect(repo.getOnboardingVersionCompleted()).toBe(0);
+    });
+
+    it('gestiona consentimiento modular v2.0.0 y migra correctamente desde unlu_analytics_consent:v1 preservando datos académicos', () => {
+        const mem = createMemoryStorage();
+        const repo = createStorageRepository(mem);
+
+        // Datos académicos previos intactos
+        repo.setPlanActivo('17.14');
+        repo.setProgreso('17.14', { '11071': 'Aprobado' });
+
+        // 1. Usuario nuevo sin consentimiento -> ambas categorías pending
+        expect(repo.getPrivacyConsent()).toEqual({
+            version: 2,
+            updatedAt: null,
+            categories: {
+                analytics: 'pending',
+                diagnostics: 'pending',
+            },
+        });
+        expect(repo.getAnalyticsConsent()).toBe('pending');
+        expect(repo.getDiagnosticsConsent()).toBe('pending');
+        expect(repo.isPrivacyConsentPending()).toBe(true);
+
+        // 2. Migración desde v1 === 'accepted' -> NO autoriza Sentry ni mantiene v1 activa sin renovación en v2.0.0
+        mem.setItem(STORAGE_KEYS.ANALYTICS_CONSENT, 'accepted');
+        expect(repo.getPrivacyConsent()).toEqual({
+            version: 2,
+            updatedAt: null,
+            categories: {
+                analytics: 'pending',
+                diagnostics: 'pending',
+            },
+            migratedFromLegacy: true,
+        });
+        expect(repo.getAnalyticsConsent()).toBe('pending');
+        expect(repo.getDiagnosticsConsent()).toBe('pending');
+        expect(repo.isPrivacyConsentPending()).toBe(true);
+
+        // 3. Migración desde v1 === 'rejected' -> respeta rechazo previo para ambas categorías y no muestra banner
+        mem.setItem(STORAGE_KEYS.ANALYTICS_CONSENT, 'rejected');
+        expect(repo.getPrivacyConsent()).toEqual({
+            version: 2,
+            updatedAt: null,
+            categories: {
+                analytics: 'rejected',
+                diagnostics: 'rejected',
+            },
+            migratedFromLegacy: true,
+        });
+        expect(repo.getAnalyticsConsent()).toBe('rejected');
+        expect(repo.getDiagnosticsConsent()).toBe('rejected');
+        expect(repo.isPrivacyConsentPending()).toBe(false);
+
+        // 4. Decisión granular en v2 elimina clave legacy v1 y preserva datos académicos
+        repo.setPrivacyConsent({ analytics: 'accepted', diagnostics: 'rejected' });
+        expect(mem.getItem(STORAGE_KEYS.ANALYTICS_CONSENT)).toBeNull();
+        expect(repo.getAnalyticsConsent()).toBe('accepted');
+        expect(repo.getDiagnosticsConsent()).toBe('rejected');
+        expect(repo.isPrivacyConsentPending()).toBe(false);
+        expect(repo.getProgreso('17.14')).toEqual({ '11071': 'Aprobado' });
+
+        // 5. Revocación individual e independiente
+        repo.setCategoryConsent('analytics', 'rejected');
+        repo.setCategoryConsent('diagnostics', 'accepted');
+        expect(repo.getAnalyticsConsent()).toBe('rejected');
+        expect(repo.getDiagnosticsConsent()).toBe('accepted');
     });
 });

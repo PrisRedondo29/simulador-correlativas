@@ -710,6 +710,22 @@ export interface UserCloudConfig {
     tema?: string;
 }
 
+export type PrivacyConsentCategory = 'analytics' | 'diagnostics';
+
+export type PrivacyConsentStatus = 'pending' | 'accepted' | 'rejected';
+
+export interface PrivacyConsentCategories {
+    analytics: PrivacyConsentStatus;
+    diagnostics: PrivacyConsentStatus;
+}
+
+export interface PrivacyConsentState {
+    version: number;
+    updatedAt: string | null;
+    categories: PrivacyConsentCategories;
+    migratedFromLegacy?: boolean;
+}
+
 // ─── Transición entre Planes ──────────────────────────────────────────────────
 
 export interface OfertaPlanAnual {

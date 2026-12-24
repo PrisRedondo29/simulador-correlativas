@@ -57,3 +57,4 @@ coverage/
 
 /docs/*
 !/docs/AUDITORIA_POSTHOG_RELEASE_2.0.0.md
+!/docs/AUDITORIA_SENTRY_CONSENTIMIENTO_2.0.0.md

@@ -21,10 +21,12 @@ import { DEFAULT_PLAN } from '../config/planPolicies';
 import { updateUserConfig } from '../services/dbService';
 import { useTheme } from 'next-themes';
 import {
-    getAnalyticsConsent,
-    setAnalyticsConsent,
     trackSeleccionCarrera,
 } from '../services/analyticsService';
+import {
+    getPrivacyConsentState,
+    setPrivacyCategoryConsent,
+} from '../services/privacyConsentService';
 import storageRepository, { subscribeStorageChanges } from '../services/storageRepository';
 import { getAvailableTours } from '../config/tutorialTours';
 import usePwaInstall from '../hooks/usePwaInstall';
@@ -66,7 +68,7 @@ export default function SettingsPage({ plan, setPlan }) {
 
     const [alias, setAlias] = useState('');
     const [saving, setSaving] = useState(false);
-    const [analyticsConsent, setAnalyticsConsentState] = useState(() => getAnalyticsConsent());
+    const [privacyConsent, setPrivacyConsentState] = useState(() => getPrivacyConsentState());
     const [isUpdatingConsent, setIsUpdatingConsent] = useState(false);
     const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
     const [isDeletingAccount, setIsDeletingAccount] = useState(false);
@@ -78,6 +80,7 @@ export default function SettingsPage({ plan, setPlan }) {
     useEffect(() => {
         return subscribeStorageChanges(() => {
             setTutorialPrefs(storageRepository.getTutorialPrefs());
+            setPrivacyConsentState(getPrivacyConsentState());
         });
     }, []);
 
@@ -766,40 +769,82 @@ export default function SettingsPage({ plan, setPlan }) {
                             </Link>
                         </div>
 
-                        <div className="pt-3 border-t border-[#F1F5F9] dark:border-[#2A3540] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="space-y-0.5">
-                                <p className="text-xs font-semibold text-[#1E293B] dark:text-[#F1F5F9]">
-                                    Métricas opcionales de uso (PostHog Cloud EU)
-                                </p>
-                                <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                                    Estado actual:{' '}
-                                    <strong>
-                                        {analyticsConsent === 'accepted'
-                                            ? 'Activadas (opt-in)'
-                                            : analyticsConsent === 'rejected'
-                                              ? 'Desactivadas'
-                                              : 'Pendiente de elección'}
-                                    </strong>
-                                    . Nunca registra notas, DNI, legajo ni grabaciones.
-                                </p>
+                        <div className="pt-3 border-t border-[#F1F5F9] dark:border-[#2A3540] flex flex-col gap-3">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="space-y-0.5">
+                                    <p className="text-xs font-semibold text-[#1E293B] dark:text-[#F1F5F9]">
+                                        Analítica de uso (PostHog Cloud US)
+                                    </p>
+                                    <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                                        Estado actual:{' '}
+                                        <strong>
+                                            {privacyConsent.categories.analytics === 'accepted'
+                                                ? 'Activada (opt-in)'
+                                                : privacyConsent.categories.analytics === 'rejected'
+                                                  ? 'Desactivada'
+                                                  : 'Pendiente de elección'}
+                                        </strong>
+                                        . Mide uso general de pantallas, funciones y rendimiento Web Vitals sin notas, DNI, legajo ni grabaciones.
+                                    </p>
+                                </div>
+                                <Switch
+                                    aria-label="Permitir analítica de uso en PostHog"
+                                    isSelected={privacyConsent.categories.analytics === 'accepted'}
+                                    isDisabled={isUpdatingConsent}
+                                    color="success"
+                                    size="sm"
+                                    onValueChange={async (checked) => {
+                                        setIsUpdatingConsent(true);
+                                        try {
+                                            const next = await setPrivacyCategoryConsent(
+                                                'analytics',
+                                                checked ? 'accepted' : 'rejected',
+                                            );
+                                            setPrivacyConsentState(next);
+                                        } finally {
+                                            setIsUpdatingConsent(false);
+                                        }
+                                    }}
+                                />
                             </div>
-                            <Switch
-                                aria-label="Permitir métricas opcionales de uso en PostHog"
-                                isSelected={analyticsConsent === 'accepted'}
-                                isDisabled={isUpdatingConsent}
-                                color="success"
-                                size="sm"
-                                onValueChange={async (checked) => {
-                                    setIsUpdatingConsent(true);
-                                    try {
-                                        const next = checked ? 'accepted' : 'rejected';
-                                        await setAnalyticsConsent(next);
-                                        setAnalyticsConsentState(next);
-                                    } finally {
-                                        setIsUpdatingConsent(false);
-                                    }
-                                }}
-                            />
+
+                            <div className="pt-2.5 border-t border-[#F1F5F9] dark:border-[#2A3540] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="space-y-0.5">
+                                    <p className="text-xs font-semibold text-[#1E293B] dark:text-[#F1F5F9]">
+                                        Diagnósticos técnicos (Sentry Cloud US)
+                                    </p>
+                                    <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                                        Estado actual:{' '}
+                                        <strong>
+                                            {privacyConsent.categories.diagnostics === 'accepted'
+                                                ? 'Activados (opt-in)'
+                                                : privacyConsent.categories.diagnostics === 'rejected'
+                                                  ? 'Desactivados'
+                                                  : 'Pendiente de elección'}
+                                        </strong>
+                                        . Envía reportes técnicos sanitizados (tipo de error, código, ruta canónica y stack trace) ante fallos inesperados para facilitar su corrección, sin incluir datos personales ni académicos.
+                                    </p>
+                                </div>
+                                <Switch
+                                    aria-label="Permitir diagnósticos técnicos en Sentry"
+                                    isSelected={privacyConsent.categories.diagnostics === 'accepted'}
+                                    isDisabled={isUpdatingConsent}
+                                    color="success"
+                                    size="sm"
+                                    onValueChange={async (checked) => {
+                                        setIsUpdatingConsent(true);
+                                        try {
+                                            const next = await setPrivacyCategoryConsent(
+                                                'diagnostics',
+                                                checked ? 'accepted' : 'rejected',
+                                            );
+                                            setPrivacyConsentState(next);
+                                        } finally {
+                                            setIsUpdatingConsent(false);
+                                        }
+                                    }}
+                                />
+                            </div>
                         </div>
 
                         {user && (

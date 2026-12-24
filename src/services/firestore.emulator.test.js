@@ -122,77 +122,44 @@ describe('Firestore Emulator - Reglas de seguridad (firestore.rules) y transacci
         await assertSucceeds(getDoc(doc(dbA, 'roles', 'uid-A')));
         await assertFails(setDoc(doc(dbA, 'roles', 'uid-A'), { role: 'admin' }));
 
-        // app_logs: rechaza payloads malformados, spoofing de uid, timestamps falsificados y context no acotado;
-        // acepta el esquema válido de logService (anónimo y autenticado), y solo admin puede leer/listar/eliminar (sin editar)
-        await assertFails(addDoc(collection(dbA, 'app_logs'), { level: 'error', msg: 'test' }));
-        await assertFails(
-            addDoc(collection(dbA, 'app_logs'), {
+        // app_logs: TRA-25 deshabilita toda creación nueva desde cliente (anónima, autenticada y admin).
+        // Los registros históricos solo pueden ser consultados, listados o eliminados por isAdmin() (sin edición).
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+            await setDoc(doc(ctx.firestore(), 'roles', 'uid-admin'), { role: 'admin' });
+            await setDoc(doc(ctx.firestore(), 'app_logs', 'hist-log-anon'), {
                 level: 'error',
                 errorCode: 'ui/error-boundary',
-                errorMessage: 'Intento de spoofing de uid',
+                errorMessage: 'Registro histórico previo a v2.0.0 (anónimo)',
                 route: '/progreso',
-                uid: 'uid-B', // Spoofing! dbA es uid-A
-                createdAt: serverTimestamp(),
-            }),
-        );
-        await assertFails(
-            addDoc(collection(dbA, 'app_logs'), {
-                level: 'error',
-                errorCode: 'ui/error-boundary',
-                errorMessage: 'Usuario autenticado fingiendo ser anónimo',
-                route: '/progreso',
+                componentStack: 'in Progreso',
+                planActivo: '17.14',
                 uid: null,
+                context: { scope: 'page' },
                 createdAt: serverTimestamp(),
-            }),
-        );
-        await assertFails(
-            addDoc(collection(unauthDb, 'app_logs'), {
+            });
+            await setDoc(doc(ctx.firestore(), 'app_logs', 'hist-log-auth'), {
                 level: 'error',
                 errorCode: 'ui/error-boundary',
-                errorMessage: 'Anónimo intentando atribuir a un uid real',
-                route: '/progreso',
+                errorMessage: 'Registro histórico previo a v2.0.0 (autenticado)',
+                route: '/simulador',
+                componentStack: null,
+                planActivo: '17.14',
                 uid: 'uid-A',
+                context: { scope: 'page', route: '/simulador' },
                 createdAt: serverTimestamp(),
-            }),
-        );
-        await assertFails(
-            addDoc(collection(unauthDb, 'app_logs'), {
-                level: 'error',
-                errorCode: 'ui/error-boundary',
-                errorMessage: 'Timestamp falsificado en el pasado',
-                route: '/progreso',
-                uid: null,
-                createdAt: Timestamp.fromDate(new Date('2020-01-01T00:00:00Z')),
-            }),
-        );
-        await assertFails(
-            addDoc(collection(unauthDb, 'app_logs'), {
-                level: 'error',
-                errorCode: 'ui/error-boundary',
-                errorMessage: 'Clave no permitida dentro de context',
-                route: '/progreso',
-                uid: null,
-                context: { bomb: 'x'.repeat(2000) },
-                createdAt: serverTimestamp(),
-            }),
-        );
-        await assertFails(
-            addDoc(collection(unauthDb, 'app_logs'), {
-                level: 'error',
-                errorCode: 'ui/error-boundary',
-                errorMessage: 'Clave permitida en context pero excede el tamaño máximo',
-                route: '/progreso',
-                uid: null,
-                context: { scope: 'x'.repeat(100) },
-                createdAt: serverTimestamp(),
-            }),
-        );
+            });
+        });
 
-        const createdLogRef = await assertSucceeds(
+        const dbAdmin = testEnv
+            .authenticatedContext('uid-admin', { email: 'admin@unlu.edu.ar' })
+            .firestore();
+
+        // Ningún actor (anónimo, estudiante autenticado ni admin) puede crear nuevos documentos en app_logs
+        await assertFails(
             addDoc(collection(unauthDb, 'app_logs'), {
                 level: 'error',
                 errorCode: 'ui/error-boundary',
-                errorMessage: 'Fallo capturado en producción (sesión anónima)',
+                errorMessage: 'Intento de creación anónima con esquema legacy válido',
                 route: '/progreso',
                 componentStack: 'in Progreso',
                 planActivo: '17.14',
@@ -201,12 +168,11 @@ describe('Firestore Emulator - Reglas de seguridad (firestore.rules) y transacci
                 createdAt: serverTimestamp(),
             }),
         );
-
-        const createdAuthLogRef = await assertSucceeds(
+        await assertFails(
             addDoc(collection(dbA, 'app_logs'), {
                 level: 'error',
                 errorCode: 'ui/error-boundary',
-                errorMessage: 'Fallo capturado en producción (sesión autenticada)',
+                errorMessage: 'Intento de creación autenticada con esquema legacy válido',
                 route: '/simulador',
                 componentStack: null,
                 planActivo: '17.14',
@@ -215,26 +181,44 @@ describe('Firestore Emulator - Reglas de seguridad (firestore.rules) y transacci
                 createdAt: serverTimestamp(),
             }),
         );
+        await assertFails(
+            addDoc(collection(dbAdmin, 'app_logs'), {
+                level: 'error',
+                errorCode: 'ui/error-boundary',
+                errorMessage: 'Intento de creación desde sesión admin',
+                route: '/admin',
+                uid: 'uid-admin',
+                createdAt: serverTimestamp(),
+            }),
+        );
+        await assertFails(
+            setDoc(doc(unauthDb, 'app_logs', 'new-doc-anon'), {
+                level: 'error',
+                errorCode: 'ui/error-boundary',
+                errorMessage: 'Intento de setDoc anónimo',
+                route: '/progreso',
+                uid: null,
+                createdAt: serverTimestamp(),
+            }),
+        );
 
-        // Usuario normal y anónimo NO pueden leer ni listar app_logs
-        await assertFails(getDoc(doc(unauthDb, 'app_logs', createdLogRef.id)));
-        await assertFails(getDoc(doc(dbA, 'app_logs', createdLogRef.id)));
+        // Usuario normal y anónimo NO pueden leer, listar, editar ni eliminar registros históricos de app_logs
+        await assertFails(getDoc(doc(unauthDb, 'app_logs', 'hist-log-anon')));
+        await assertFails(getDoc(doc(dbA, 'app_logs', 'hist-log-anon')));
+        await assertFails(getDoc(doc(dbA, 'app_logs', 'hist-log-auth')));
+        await assertFails(getDocs(collection(unauthDb, 'app_logs')));
         await assertFails(getDocs(collection(dbA, 'app_logs')));
+        await assertFails(deleteDoc(doc(unauthDb, 'app_logs', 'hist-log-anon')));
+        await assertFails(deleteDoc(doc(dbA, 'app_logs', 'hist-log-auth')));
 
-        // Usuario con rol admin SÍ puede leer, listar y eliminar logs desde el Panel Admin, pero NO editarlos (inmutables)
-        await testEnv.withSecurityRulesDisabled(async (ctx) => {
-            await setDoc(doc(ctx.firestore(), 'roles', 'uid-admin'), { role: 'admin' });
-        });
-        const dbAdmin = testEnv
-            .authenticatedContext('uid-admin', { email: 'admin@unlu.edu.ar' })
-            .firestore();
-        await assertSucceeds(getDoc(doc(dbAdmin, 'app_logs', createdLogRef.id)));
+        // Usuario con rol admin SÍ puede leer, listar y eliminar logs históricos, pero NO editarlos (inmutables)
+        await assertSucceeds(getDoc(doc(dbAdmin, 'app_logs', 'hist-log-anon')));
         await assertSucceeds(getDocs(collection(dbAdmin, 'app_logs')));
         await assertFails(
-            updateDoc(doc(dbAdmin, 'app_logs', createdLogRef.id), { errorMessage: 'Editado' }),
+            updateDoc(doc(dbAdmin, 'app_logs', 'hist-log-anon'), { errorMessage: 'Editado' }),
         );
-        await assertSucceeds(deleteDoc(doc(dbAdmin, 'app_logs', createdLogRef.id)));
-        await assertSucceeds(deleteDoc(doc(dbAdmin, 'app_logs', createdAuthLogRef.id)));
+        await assertSucceeds(deleteDoc(doc(dbAdmin, 'app_logs', 'hist-log-anon')));
+        await assertSucceeds(deleteDoc(doc(dbAdmin, 'app_logs', 'hist-log-auth')));
 
         // catalog_meta y catalog_plans: solo admin puede publicar/actualizar/eliminar;
         // cualquier cliente (incluso anónimo) puede hacer get de catalog_meta/index y catalog_plans/{planId}
