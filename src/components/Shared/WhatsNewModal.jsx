@@ -50,11 +50,11 @@ export default function WhatsNewModal() {
     const release = getCurrentRelease();
     const highlights = getReleaseHighlights(6);
 
-    const markSeenAndClose = (targetRoute = null) => {
+    const markSeenAndClose = (targetRoute = null, targetState = undefined) => {
         storageRepository.setLastSeenReleaseVersion(CURRENT_RELEASE_VERSION);
         setIsOpen(false);
         if (targetRoute) {
-            navigate(targetRoute);
+            navigate(targetRoute, targetState ? { state: targetState } : undefined);
         }
     };
 
@@ -118,7 +118,7 @@ export default function WhatsNewModal() {
 
                                         <button
                                             type="button"
-                                            onClick={() => markSeenAndClose(item.route)}
+                                            onClick={() => markSeenAndClose(item.route, item.state)}
                                             className="self-start inline-flex items-center gap-1 text-[11px] font-semibold text-[#005A36] dark:text-[#6EE7B7] hover:underline cursor-pointer"
                                         >
                                             <span>{item.ctaLabel}</span>

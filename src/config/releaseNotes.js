@@ -11,6 +11,7 @@ export const CURRENT_RELEASE_VERSION = '2.0.0';
  *   badge: string,
  *   description: string,
  *   route: string,
+ *   state?: Record<string, unknown>,
  *   ctaLabel: string,
  *   icon: string,
  *   highlight?: boolean,
@@ -50,7 +51,8 @@ export const RELEASES = [
                         description:
                             'Cargá tu PDF o texto de SAWeb directamente en tu navegador para detectar materias aprobadas, regulares, en curso y notas sin subir archivos ni guardar DNI o legajo.',
                         route: '/mis-materias',
-                        ctaLabel: 'Ir a Mis Materias',
+                        state: { openSawebImport: true },
+                        ctaLabel: 'Importar Analítico',
                         icon: 'fa-file-arrow-up',
                     },
                     {
@@ -97,6 +99,7 @@ export const RELEASES = [
                         description:
                             'Descargá planillas A4 imprimibles en blanco, con tu avance real o con tu simulación completa, incluyendo hitos de Analista Programador/a y resumen de Diplomaturas.',
                         route: '/mis-materias',
+                        state: { openExportPdf: true },
                         ctaLabel: 'Exportar Planilla',
                         icon: 'fa-file-pdf',
                     },

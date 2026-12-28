@@ -18,8 +18,13 @@ vi.mock('@heroui/react', () => ({
 import Novedades from '../pages/Novedades';
 
 function PathSpy() {
-    const { pathname } = useLocation();
-    return <span data-testid="novedades-path">{pathname}</span>;
+    const { pathname, state } = useLocation();
+    return (
+        <>
+            <span data-testid="novedades-path">{pathname}</span>
+            <span data-testid="novedades-state">{JSON.stringify(state)}</span>
+        </>
+    );
 }
 
 describe('Novedades - Página permanente /novedades', () => {
@@ -43,5 +48,22 @@ describe('Novedades - Página permanente /novedades', () => {
 
         fireEvent.click(screen.getByRole('button', { name: /Ver Estadísticas/i }));
         expect(screen.getByTestId('novedades-path').textContent).toBe('/estadisticas');
+    });
+
+    it.each([
+        ['Importar Analítico', { openSawebImport: true }],
+        ['Exportar Planilla', { openExportPdf: true }],
+    ])('el acceso "%s" lleva a Mis Materias pidiendo abrir su modal', (name, state) => {
+        render(
+            <MemoryRouter initialEntries={['/novedades']}>
+                <PathSpy />
+                <Novedades />
+            </MemoryRouter>,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name }));
+
+        expect(screen.getByTestId('novedades-path').textContent).toBe('/mis-materias');
+        expect(JSON.parse(screen.getByTestId('novedades-state').textContent)).toEqual(state);
     });
 });

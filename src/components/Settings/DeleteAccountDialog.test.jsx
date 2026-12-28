@@ -31,7 +31,9 @@ describe('DeleteAccountDialog - Diálogo nativo <dialog> y recuperación de baja
         expect(dialog?.getAttribute('aria-labelledby')).toBe('delete-account-dialog-title');
 
         expect(document.body.textContent).toMatch(/EmailJS/i);
-        expect(document.body.textContent).toMatch(/GA4/i);
+        expect(document.body.textContent).toMatch(/analítica de uso \(PostHog\)/i);
+        expect(document.body.textContent).toMatch(/por separado, para los diagnósticos de errores \(Sentry\)/i);
+        expect(document.body.textContent).not.toMatch(/GA4|Google Analytics/i);
 
         const submitBtn = screen.getByRole('button', { name: 'Eliminar cuenta y datos' });
         expect(submitBtn.hasAttribute('disabled')).toBe(true);
