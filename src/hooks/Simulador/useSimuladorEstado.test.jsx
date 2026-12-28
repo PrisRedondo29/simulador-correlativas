@@ -25,6 +25,7 @@ vi.mock('../../services/analyticsService', () => ({
 }));
 
 import useSimuladorEstado, { homologarProgresoSimulado1713A1714 } from './useSimuladorEstado';
+import storageRepository from '../../services/storageRepository';
 import useSimuladorMaterias from './useSimuladorMaterias';
 import {
     trackAvanceSemestre,
@@ -211,6 +212,32 @@ describe('useSimuladorEstado - Navegación de semestres, retroceso y finalizaci�
         expect(result.current.cuatri).toBe('2');
         expect(result.current.transitionAppliedInfo).toBeNull();
         expect(result.current.materias.map((m) => m.codigo)).toEqual(['11071', '11074']);
+    });
+
+    it('al aplicar el pase reconoce 21279 con la optativa real 21420 guardada en OP1', async () => {
+        const op1 = { codigo: 'OP1', nombre: 'Optativa I', anio: 4, cuatrimestre: 8, correlativas: [] };
+        const m21279 = { codigo: '21279', nombre: 'Gestión', anio: 3, cuatrimestre: 6, correlativas: [] };
+        mockGetPlanByNumber.mockImplementation(async (p) => ({
+            plan_numero: p,
+            materias: p === '17.13' ? [op1, { ...op1, codigo: 'OP2' }] : [m21279],
+        }));
+        mockGetEquivalenciasByPlan.mockResolvedValue({ 21279: ['21420'] });
+        storageRepository.setProgresoDetalles('17.13', { OP1: { codigoOptativa: '21420' } }, { silent: true });
+
+        const { result } = renderHook(() =>
+            useSimuladorEstado({
+                plan: '17.13',
+                anioInicio: 2026,
+                cuatriInicio: '2',
+                planTransition: { enabled: true, targetPlan: '17.14', anio: 2027, cuatri: '1' },
+            }),
+        );
+        await waitFor(() => expect(result.current.targetPlanData.materiasTarget).toHaveLength(1));
+        act(() => result.current.setProgresoSimulado({ OP1: 'Cursado', OP2: 'No Cursado' }));
+        act(() => result.current.handleSiguiente([op1]));
+
+        expect(result.current.progresoSimulado).toEqual({ 21279: 'Cursado' });
+        window.localStorage.clear();
     });
 
     it('homologarProgresoSimulado1713A1714 soporta AND/OR, UX Opción A vs projection_with_advisory y exclusividad', () => {

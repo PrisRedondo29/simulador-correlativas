@@ -7,7 +7,9 @@ import {
     trackIntencionCursada,
     trackAlertaDesercion,
 } from '../../services/analyticsService';
+import storageRepository from '../../services/storageRepository';
 import {
+    augmentProgresoWithOptativas,
     DEFAULT_ADVISORY_MESSAGE,
     EQUIVALENCIA_ACCREDITATION_MODE,
     isAcademicStateSatisfied,
@@ -284,11 +286,17 @@ const useSimuladorEstado = ({ plan, anioInicio, cuatriInicio, planTransition = n
                 return null;
             }
 
+            // Recupera qué optativa real ocupa cada OPn (ej. OP1 -> 21420 acredita 21279)
+            const { progreso: progresoOrigen, optativeCodes } = augmentProgresoWithOptativas(
+                progreso1713Actual,
+                storageRepository.getProgresoDetalles('17.13', {}),
+            );
             const { progreso1714, equivalenciasCount, advisoryEquivalencias } =
                 homologarProgresoSimulado1713A1714(
-                    progreso1713Actual,
+                    progresoOrigen,
                     targetPlanData.materiasTarget,
                     targetPlanData.equivalencias,
+                    { optativeCodes },
                 );
 
             const info = {

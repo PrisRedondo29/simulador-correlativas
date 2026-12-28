@@ -64,9 +64,9 @@ function Equivalencias() {
                         Tenés{' '}
                         <strong>
                             {stats.posiblesEquivalencias}{' '}
-                            {stats.posiblesEquivalencias === 1 ? 'posible equivalencia' : 'posibles equivalencias'}
+                            {stats.posiblesEquivalencias === 1 ? 'equivalencia no directa' : 'equivalencias no directas'}
                         </strong>{' '}
-                        marcada en amarillo (<em>Posible equivalencia · confirmar con UNLu</em>). No se acreditan en tu progreso consolidado hasta confirmación administrativa.
+                        para consultar con la Coordinación de la Carrera, en amarillo. No se suman a tu avance hasta que las reconozcan.
                     </p>
                 </div>
             )}

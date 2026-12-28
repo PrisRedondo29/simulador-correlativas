@@ -224,6 +224,20 @@ export function evaluarRequisitosEspeciales(materia, progreso = {}, materias = [
 
     if (!req) return faltantes;
 
+    if (Array.isArray(req.materiasAprobadas)) {
+        const exigidas = new Set(req.materiasAprobadas);
+        otrasMaterias
+            .filter((m) => exigidas.has(m.codigo) && !materiasAprobadas.includes(m))
+            .forEach((m) => {
+                faltantes.push({
+                    tipo: 'materia_aprobada',
+                    mensaje: `Acreditar ${m.nombre} (${m.codigo})`,
+                    actual: 0,
+                    requerido: 1,
+                });
+            });
+    }
+
     if (
         typeof req.minimoMateriasAprobadas === 'number' &&
         req.minimoMateriasAprobadas > 0 &&

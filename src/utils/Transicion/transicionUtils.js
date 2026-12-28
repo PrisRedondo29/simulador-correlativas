@@ -24,6 +24,7 @@ import {
     normalizeEquivalenciasCatalog,
     resolveEquivalenciasForTrajectory,
 } from '../Plan/equivalenciasUtils';
+import { evaluarElegibilidadMateria } from '../Progreso/materiaStateMachine';
 
 /** @type {OfertaTransicionPorAnio} */
 export const OFERTA_RESOLUCION_89_2025 = {
@@ -99,6 +100,18 @@ export const OFERTA_RESOLUCION_89_2025 = {
             descripcion: 'Todo el Plan de Estudios',
         },
     },
+};
+
+/**
+ * Período académico en el que todavía se puede cursar. En diciembre el segundo
+ * cuatrimestre ya terminó, así que corresponde el primero del año siguiente.
+ * @param {Date} [fecha]
+ * @returns {{ anio: number, cuatrimestre: 1 | 2 }}
+ */
+export const obtenerPeriodoAcademico = (fecha = new Date()) => {
+    const mes = fecha.getMonth() + 1;
+    if (mes === 12) return { anio: fecha.getFullYear() + 1, cuatrimestre: 1 };
+    return { anio: fecha.getFullYear(), cuatrimestre: mes <= 6 ? 1 : 2 };
 };
 
 /**
@@ -223,7 +236,12 @@ export const evaluarTransicionCompleta = ({
         }
     });
 
-    const codigosAprobados1714 = new Set(aprobadas1714.map((m) => m.codigo));
+    // En el 17.14 solo cuenta lo reconocido por equivalencia: una regular del 17.13 no se traslada.
+    /** @type {ProgresoMap} */
+    const progreso1714 = {};
+    aprobadas1714.forEach((m) => {
+        progreso1714[m.codigo] = 'Aprobado';
+    });
 
     /** @type {Materia[]} */
     const habilitadasCorrelativas1714 = [];
@@ -233,10 +251,7 @@ export const evaluarTransicionCompleta = ({
     const materiasEnBache1714 = [];
 
     pendientes1714.forEach((m14) => {
-        const correlativas = m14.correlativas || [];
-        const cumpleCorrelativas = correlativas.every((c) => codigosAprobados1714.has(c));
-
-        if (cumpleCorrelativas) {
+        if (evaluarElegibilidadMateria(m14, progreso1714, materias1714).puedeCursar) {
             habilitadasCorrelativas1714.push(m14);
             const cuatriNum = Number(m14.cuatrimestre) || 1;
             const seDictaEnAnio =
@@ -251,6 +266,7 @@ export const evaluarTransicionCompleta = ({
         }
     });
 
+    const progreso1713 = /** @type {ProgresoMap} */ (progresoEfectivo);
     const pendientes1713 = materias1713.filter((m) => !codigosFinales1713.has(m.codigo));
     /** @type {Materia[]} */
     const materiasCursables1713 = [];
@@ -258,10 +274,8 @@ export const evaluarTransicionCompleta = ({
     const materiasExtinguidas1713 = [];
 
     pendientes1713.forEach((m13) => {
-        const correlativas = m13.correlativas || [];
-        const cumpleCorrelativas = correlativas.every((c) => codigosFinales1713.has(c));
-
-        if (cumpleCorrelativas) {
+        // Mismo criterio que Mis Materias: correlativa regular para cursar y Tesina con todo aprobado.
+        if (evaluarElegibilidadMateria(m13, progreso1713, materias1713).puedeCursar) {
             const cuatriNum = Number(m13.cuatrimestre) || 1;
             const seDictaEn1713 = ofertaAnio.plan1713.cuatrimestres.includes(cuatriNum);
 
@@ -487,8 +501,8 @@ export const evaluarElegibilidadActual = ({
     materias1713 = [],
     materias1714 = [],
     equivalenciasData = {},
-    anioActual = new Date().getFullYear(),
-    cuatrimestreActual = new Date().getMonth() + 1 <= 6 ? 1 : 2,
+    anioActual = obtenerPeriodoAcademico().anio,
+    cuatrimestreActual = obtenerPeriodoAcademico().cuatrimestre,
     sourcePlan = '17.13',
     targetPlan = '17.14',
     ofertaPorAnio = OFERTA_RESOLUCION_89_2025,
@@ -506,51 +520,83 @@ export const evaluarElegibilidadActual = ({
         ofertaPorAnio,
     });
 
-    /** @param {Materia | null | undefined} m */
-    const toCuatriAnual = (m) => (Number(m?.cuatrimestre) % 2 === 0 ? 2 : 1);
+    /**
+     * La Tesina no tiene cuatrimestre fijo; el resto se dicta según la paridad del plan.
+     * @param {Materia} m
+     * @param {number} cuatri
+     */
+    const seDictaEn = (m, cuatri) =>
+        Boolean(m.tesis) || (Number(m.cuatrimestre) % 2 === 0 ? 2 : 1) === cuatri;
+    /**
+     * Primer cuatrimestre del año, desde `desde`, con alguna de esas materias en oferta.
+     * @param {Materia[]} materias
+     * @param {number} [desde]
+     */
+    const primerCuatriConOferta = (materias, desde = 1) =>
+        [1, 2].find((c) => c >= desde && materias.some((m) => seDictaEn(m, c)));
 
+    // Después de 2029 rige la oferta completa: el año que se informa es el real.
+    const anioVigente = Math.max(anioActual, anioEvaluado);
     const futuros = proyeccion.proyeccion.filter((p) => p.anio >= anioEvaluado);
     const actualItem = futuros.find((p) => p.anio === anioEvaluado) || proyeccion.resultadoActual;
-    const puedeCambiarseHoy = Boolean(actualItem?.esViable);
-
-    const itemHabilitado = puedeCambiarseHoy
-        ? actualItem
-        : futuros.find((p) => p.esViable) || futuros[futuros.length - 1];
-
-    const anioHabilitado = itemHabilitado?.anio || 2029;
     const resultadoHoy = actualItem?.resultado;
     const cursablesHoy = resultadoHoy?.avance1714?.materiasCursables || [];
+    const planOrigenCompleto = Boolean(
+        resultadoHoy &&
+            resultadoHoy.avance1713.totales > 0 &&
+            resultadoHoy.avance1713.aprobadas === resultadoHoy.avance1713.totales,
+    );
 
-    let cuatrimestreHabilitado = 1;
-    if (puedeCambiarseHoy) {
-        const cuatrisHoy = cursablesHoy.map(toCuatriAnual);
-        const vigentOrNext = cuatrisHoy.filter((c) => c >= cuatrimestreActual);
+    const cuatriHoy = primerCuatriConOferta(cursablesHoy, cuatrimestreActual);
+    const puedeCambiarseHoy = Boolean(
+        !planOrigenCompleto && actualItem?.esViable && (cuatriHoy || cursablesHoy.length === 0),
+    );
+
+    let anioHabilitado = anioVigente;
+    let cuatrimestreHabilitado = cuatriHoy || cuatrimestreActual;
+    let cursablesPeriodo = cursablesHoy;
+    if (!puedeCambiarseHoy && !planOrigenCompleto) {
+        // Si el año en curso no sirve, o lo que quedaba por cursar ya pasó, se busca desde el siguiente.
+        const siguientes = futuros.filter((p) => p.anio > anioEvaluado);
+        const itemHabilitado =
+            siguientes.find((p) => p.esViable) || siguientes[siguientes.length - 1] || null;
+        anioHabilitado = itemHabilitado?.anio || anioVigente + 1;
+        cursablesPeriodo =
+            itemHabilitado?.resultado?.avance1714?.materiasCursables || cursablesHoy;
+
+        const bacheCodigos = new Set(
+            actualItem?.esViable
+                ? []
+                : (resultadoHoy?.avance1714?.materiasEnBache || []).map((m) => m.codigo),
+        );
+        const desbloqueadas = cursablesPeriodo.filter((m) => bacheCodigos.has(m.codigo));
         cuatrimestreHabilitado =
-            vigentOrNext.length > 0
-                ? Math.min(...vigentOrNext)
-                : cuatrisHoy.length > 0
-                    ? Math.min(...cuatrisHoy)
-                    : cuatrimestreActual;
-    } else {
-        const bacheCodigos = new Set((resultadoHoy?.avance1714?.materiasEnBache || []).map((m) => m.codigo));
-        const cursablesFuturo = itemHabilitado?.resultado?.avance1714?.materiasCursables || [];
-        const desbloqueadas = cursablesFuturo.filter((m) => bacheCodigos.has(m.codigo));
-        const fuente = desbloqueadas.length > 0 ? desbloqueadas : cursablesFuturo;
-        const cuatrisFuturo = fuente.map(toCuatriAnual);
-        cuatrimestreHabilitado = cuatrisFuturo.length > 0 ? Math.min(...cuatrisFuturo) : 1;
+            primerCuatriConOferta(desbloqueadas.length > 0 ? desbloqueadas : cursablesPeriodo) || 1;
     }
 
+    const materiasHabilitadas = planOrigenCompleto
+        ? []
+        : cursablesPeriodo.filter((m) => seDictaEn(m, cuatrimestreHabilitado));
     const periodoHabilitado = `${cuatrimestreHabilitado}° Cuatrimestre de ${anioHabilitado}`;
 
-    const mensajePrincipal = puedeCambiarseHoy
-        ? `Ya te corresponde cambiarte al Plan ${targetPlan} (${periodoHabilitado})`
-        : `Todavía no te corresponde cambiarte. Vas a poder en el ${periodoHabilitado}.`;
-
-    const recomendacionCorta = puedeCambiarseHoy
-        ? cursablesHoy.length > 0
-            ? `Con tu avance actual ya tenés ${cursablesHoy.length} ${cursablesHoy.length === 1 ? 'materia habilitada' : 'materias habilitadas'} para cursar en el ${periodoHabilitado} sin demoras por oferta.`
-            : `Tu avance actual cumple con las condiciones para realizar el cambio en el ${periodoHabilitado}.`
-        : `Este año (${anioEvaluado}) todavía faltan materias intermedias con dictado activo en el Plan ${targetPlan} para tu nivel. En el ${periodoHabilitado} se habilita la oferta correspondiente.`;
+    let mensajePrincipal;
+    let recomendacionCorta;
+    if (planOrigenCompleto) {
+        mensajePrincipal = `Ya completaste el Plan ${sourcePlan}: no necesitás cambiarte.`;
+        recomendacionCorta = `Tenés aprobadas todas las materias del Plan ${sourcePlan}, incluida la Tesina. Consultá con la Coordinación de la Carrera cómo tramitar el título.`;
+    } else if (puedeCambiarseHoy) {
+        const cantidad = materiasHabilitadas.length;
+        mensajePrincipal = `Ya te corresponde cambiarte al Plan ${targetPlan} (${periodoHabilitado})`;
+        recomendacionCorta =
+            cantidad > 0
+                ? `Con tu avance actual ya tenés ${cantidad} ${cantidad === 1 ? 'materia habilitada' : 'materias habilitadas'} para cursar en el ${periodoHabilitado} sin demoras por oferta.`
+                : `Tu avance actual cumple con las condiciones para realizar el cambio en el ${periodoHabilitado}.`;
+    } else {
+        mensajePrincipal = `Todavía no te corresponde cambiarte. Vas a poder en el ${periodoHabilitado}.`;
+        recomendacionCorta = actualItem?.esViable
+            ? `Las materias del Plan ${targetPlan} que podés cursar en ${anioVigente} se dictan en el 1° cuatrimestre, que ya pasó. En el ${periodoHabilitado} vuelven a estar disponibles.`
+            : `En ${anioVigente} todavía faltan materias intermedias con dictado activo en el Plan ${targetPlan} para tu nivel. En el ${periodoHabilitado} se habilita la oferta correspondiente.`;
+    }
 
     return {
         anioEvaluado,
@@ -558,6 +604,8 @@ export const evaluarElegibilidadActual = ({
         anioHabilitado,
         cuatrimestreHabilitado,
         periodoHabilitado,
+        materiasHabilitadas,
+        planOrigenCompleto,
         resultadoHoy,
         mensajePrincipal,
         recomendacionCorta,
@@ -566,6 +614,7 @@ export const evaluarElegibilidadActual = ({
 
 export default {
     OFERTA_RESOLUCION_89_2025,
+    obtenerPeriodoAcademico,
     obtenerResumenPaso1,
     evaluarTransicionCompleta,
     calcularProyeccionMultianual,

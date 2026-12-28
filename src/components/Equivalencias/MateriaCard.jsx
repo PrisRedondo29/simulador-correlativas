@@ -43,7 +43,7 @@ const MateriaCard = ({ materia, estado, isNewPlan = false, advisoryMessage = nul
                     accent: 'text-[#92400E] dark:text-[#FCD34D]',
                     badgeClass: 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#423115] dark:text-[#FCD34D]',
                     icon: <AlertTriangle size={11} strokeWidth={2.5} aria-hidden="true" />,
-                    label: 'Confirmar UNLu',
+                    label: 'Consultar',
                 };
             case 'Sin equivalencia':
                 return {

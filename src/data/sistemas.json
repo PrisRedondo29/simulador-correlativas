@@ -870,6 +870,12 @@
                     "14027",
                     "11277"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -885,6 +891,12 @@
                     "13923",
                     "11083"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": []
             },
             {
@@ -898,6 +910,12 @@
                     "14027",
                     "14028"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -913,6 +931,12 @@
                     "11275",
                     "14028"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": []
             },
             {
@@ -926,6 +950,12 @@
                     "14028",
                     "11275"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -940,6 +970,12 @@
                 "correlativas": [
                     "11259"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -956,6 +992,12 @@
                     "14027",
                     "11083"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -971,6 +1013,12 @@
                     "14030",
                     "11277"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -986,6 +1034,12 @@
                     "14029",
                     "11286"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -1001,6 +1055,12 @@
                     "14028",
                     "14030"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": []
             },
             {
@@ -1014,6 +1074,12 @@
                     "14029",
                     "11260"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -1030,6 +1096,12 @@
                     "11083",
                     "14030"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -1044,6 +1116,12 @@
                 "correlativas": [
                     "11288"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -1058,6 +1136,12 @@
                 "correlativas": [
                     "21279"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(7)"
                 ]
@@ -1072,6 +1156,12 @@
                 "correlativas": [
                     "21279"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": []
             },
             {
@@ -1086,6 +1176,12 @@
                     "11289",
                     "14033"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": []
             },
             {
@@ -1102,6 +1198,12 @@
                     "11278",
                     "14028"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": []
             },
             {
@@ -1118,6 +1220,12 @@
                     "11278",
                     "14028"
                 ],
+                "requisitosEspeciales": {
+                    "materiasAprobadas": [
+                        "19054",
+                        "39553"
+                    ]
+                },
                 "notas": [
                     "(4)",
                     "(5)",

@@ -33,6 +33,9 @@ Contiene los planes de estudio de la carrera **Licenciatura en Sistemas de Infor
         "tesis": true,                // true si es la tesina/trabajo final
         "taller": true,               // true si es un taller (no suma horas al total)
         "es_optativa": true,          // true si es una materia optativa
+        "requisitosEspeciales": {     // Requisitos que no son correlativas del cuadro
+          "materiasAprobadas": ["19054", "39553"] // Competencias a acreditar para iniciar la Licenciatura (Res. HCS 260/24, p. 13)
+        },
         "mostrarCodigo": false        // false para ocultar el código en la UI (ej: códigos internos)
       }
     ]
@@ -62,10 +65,7 @@ Define el mapeo de equivalencias **del Plan 17.14 hacia el Plan 17.13**.
   "11271": ["11071"],
 
   // La materia 13021 del Plan 17.14 requiere AMBAS materias del Plan 17.13
-  "13021": ["11072", "11073"],
-
-  // Materias con códigos internos también se mapean
-  "AO-1714": ["OP1", "OP2", "OP3"]
+  "13021": ["11072", "11073"]
 }
 ```
 
@@ -73,6 +73,10 @@ Define el mapeo de equivalencias **del Plan 17.14 hacia el Plan 17.13**.
 > **La clave DEBE ser un código que exista en el plan 17.14 de `sistemas.json`.**
 > Si la clave no coincide con ningún `codigo` del plan 17.14, la equivalencia NO aparecerá en la página.
 > Los valores deben ser códigos existentes en el plan 17.13.
+
+**Directas y a consultar:**
+- Solo las que figuran en el Anexo VI de la Res. HCS 260/24 (rectificado por la 836/24) son `confirmed` + `automatic`.
+- El resto (`14029`, `AO-1714`, `TES-1714`) va como `pending_confirmation` + `advisory`: no suma avance y manda a consultar con la Coordinación de la Carrera.
 
 **Lógica de resolución:**
 - Si una materia del plan 17.14 **tiene entrada** en este JSON → se muestra con sus materias origen.

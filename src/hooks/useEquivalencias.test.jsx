@@ -79,6 +79,7 @@ describe('useEquivalencias - Mapeo 1:1, N:1, materias huérfanas, búsqueda sin 
         // 2 grupos del plan nuevo + 1 huérfana (11999)
         const huerfana = result.current.materiasFiltradas.find((g) => g.id === 'huerfana-11999');
         expect(huerfana?.esEquivalente).toBe(false);
+        expect(huerfana?.advisoryMessage).toBe('No es directa · consultá con la Coordinación de la Carrera');
 
         // Estadísticas: solo 11071 cumple equivalencia completa (21001 requiere 11072 Y 11073 aprobadas)
         expect(result.current.stats.totalNuevas).toBe(2);
@@ -207,7 +208,7 @@ describe('useEquivalencias - Mapeo 1:1, N:1, materias huérfanas, búsqueda sin 
         const grupoIA = result.current.materiasFiltradas.find((g) => g.materiaNueva.codigo === '11289');
         expect(grupoIA?.estaAprobada).toBe(false);
         expect(grupoIA?.esPendienteConfirmacion).toBe(true);
-        expect(grupoIA?.advisoryMessage).toBe('Posible equivalencia · confirmar con UNLu');
+        expect(grupoIA?.advisoryMessage).toBe('No es directa · consultá con la Coordinación de la Carrera');
 
         const grupo21279 = result.current.materiasFiltradas.find((g) => g.materiaNueva.codigo === '21279');
         expect(grupo21279?.materiasViejas[0]?.codigo).toBe('21420');

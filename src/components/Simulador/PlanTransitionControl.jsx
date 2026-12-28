@@ -86,9 +86,9 @@ export default function PlanTransitionControl({
                         <span>
                             {transitionAppliedInfo.advisoryCount}{' '}
                             {transitionAppliedInfo.advisoryCount === 1
-                                ? 'posible equivalencia por confirmar con UNLu'
-                                : 'posibles equivalencias por confirmar con UNLu'}{' '}
-                            (no acreditada automáticamente).
+                                ? 'equivalencia no directa para consultar con la Coordinación'
+                                : 'equivalencias no directas para consultar con la Coordinación'}{' '}
+                            (no se acredita automáticamente).
                         </span>
                     </p>
                 )}

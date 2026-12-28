@@ -39,7 +39,7 @@ export const EQUIVALENCIA_ACCREDITATION_MODE = Object.freeze({
     PROJECTION_WITH_ADVISORY: /** @type {EquivalenciaAccreditationMode} */ ('projection_with_advisory'),
 });
 
-export const DEFAULT_ADVISORY_MESSAGE = 'Posible equivalencia · confirmar con UNLu';
+export const DEFAULT_ADVISORY_MESSAGE = 'No es directa · consultá con la Coordinación de la Carrera';
 
 const APPROVED_STATES = new Set(['aprobado', 'aprobada', 'promocionado', 'promocionada']);
 const SIMULADOR_CURSADO_STATES = new Set(['cursado', 'cursada']);

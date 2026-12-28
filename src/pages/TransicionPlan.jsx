@@ -26,6 +26,7 @@ import InteractiveTourOverlay from '../components/Tutorial/InteractiveTourOverla
 import { TOUR_IDS, TUTORIAL_TOURS } from '../config/tutorialTours';
 import {
     OFERTA_RESOLUCION_89_2025,
+    obtenerPeriodoAcademico,
     obtenerResumenPaso1,
     evaluarElegibilidadActual,
 } from '../utils/Transicion/transicionUtils';
@@ -41,7 +42,10 @@ function TransicionPlan() {
     const savedHours = transitionInfo?.savedHours ?? null;
     const closingYear = transitionInfo?.closingYear ?? null;
 
-    const anioActual = useMemo(() => new Date().getFullYear(), []);
+    const { anio: anioActual, cuatrimestre: cuatrimestreActual } = useMemo(
+        () => obtenerPeriodoAcademico(),
+        [],
+    );
     const fromOnboarding = Boolean(location.state?.fromOnboarding);
 
     const [progreso, setProgreso] = useState(() =>
@@ -102,10 +106,11 @@ function TransicionPlan() {
             materias1714: materiasDestino,
             equivalenciasData: equivalenciasData || {},
             anioActual,
+            cuatrimestreActual,
             sourcePlan,
             targetPlan,
         });
-    }, [progreso, progresoDetalles, materiasOrigen, materiasDestino, equivalenciasData, anioActual, sourcePlan, targetPlan]);
+    }, [progreso, progresoDetalles, materiasOrigen, materiasDestino, equivalenciasData, anioActual, cuatrimestreActual, sourcePlan, targetPlan]);
 
     const {
         anioEvaluado,
@@ -113,6 +118,8 @@ function TransicionPlan() {
         cuatrimestreHabilitado,
         anioHabilitado,
         periodoHabilitado,
+        materiasHabilitadas,
+        planOrigenCompleto,
         resultadoHoy,
         mensajePrincipal,
         recomendacionCorta,
@@ -235,7 +242,7 @@ function TransicionPlan() {
                     <>
                         <section
                             className={`border rounded-2xl p-5 sm:p-6 transition-colors ${
-                                puedeCambiarseHoy
+                                puedeCambiarseHoy || planOrigenCompleto
                                     ? 'bg-[#ECFDF5] dark:bg-[#102A20]/80 border-[#A7F3D0] dark:border-[#1E4D38]'
                                     : 'bg-[#FFFBEB] dark:bg-[#2D2210]/70 border-[#FDE68A] dark:border-[#5C4318]'
                             }`}
@@ -244,12 +251,12 @@ function TransicionPlan() {
                                 <div className="flex items-start gap-4">
                                     <div
                                         className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
-                                            puedeCambiarseHoy
+                                            puedeCambiarseHoy || planOrigenCompleto
                                                 ? 'bg-[#478559] text-white'
                                                 : 'bg-[#FEF3C7] dark:bg-[#423115] text-[#92400E] dark:text-[#FCD34D] border border-[#FDE68A] dark:border-[#5C4318]'
                                         }`}
                                     >
-                                        {puedeCambiarseHoy ? (
+                                        {puedeCambiarseHoy || planOrigenCompleto ? (
                                             <CheckCircle2 size={24} />
                                         ) : (
                                             <Clock size={24} />
@@ -260,12 +267,14 @@ function TransicionPlan() {
                                         <div className="flex items-center gap-2 flex-wrap">
                                             <Chip
                                                 size="sm"
-                                                color={puedeCambiarseHoy ? 'success' : 'warning'}
+                                                color={puedeCambiarseHoy || planOrigenCompleto ? 'success' : 'warning'}
                                                 variant="flat"
                                                 className="font-semibold text-[11px]"
                                             >
-                                                {puedeCambiarseHoy
-                                                    ? `Corresponde: ${cuatrimestreHabilitado}° Cuatri ${anioEvaluado}`
+                                                {planOrigenCompleto
+                                                    ? `Plan ${sourcePlan} completo`
+                                                    : puedeCambiarseHoy
+                                                    ? `Corresponde: ${cuatrimestreHabilitado}° Cuatri ${anioHabilitado}`
                                                     : `Disponible: ${cuatrimestreHabilitado}° Cuatri ${anioHabilitado}`}
                                             </Chip>
                                         </div>
@@ -281,7 +290,7 @@ function TransicionPlan() {
                                 </div>
 
                                 <div className="shrink-0 w-full md:w-auto flex flex-col sm:flex-row gap-2">
-                                    <Button
+                                    {!planOrigenCompleto && <Button
                                         onPress={() => {
                                             trackPlanTransitionEvaluated({
                                                 planSource: sourcePlan,
@@ -294,7 +303,7 @@ function TransicionPlan() {
                                                     planTransition: {
                                                         enabled: true,
                                                         targetPlan: targetPlan || '17.14',
-                                                        anio: puedeCambiarseHoy ? anioEvaluado : anioHabilitado,
+                                                        anio: anioHabilitado,
                                                         cuatri: String(cuatrimestreHabilitado || 1),
                                                     },
                                                     autoImportFromTransition: true,
@@ -305,8 +314,8 @@ function TransicionPlan() {
                                         endContent={<ArrowRight size={14} />}
                                     >
                                         Simular cambio de plan ({cuatrimestreHabilitado}°C{' '}
-                                        {puedeCambiarseHoy ? anioEvaluado : anioHabilitado})
-                                    </Button>
+                                        {anioHabilitado})
+                                    </Button>}
                                     <Button
                                         variant="bordered"
                                         onPress={() => navigate('/equivalencias')}
@@ -402,7 +411,7 @@ function TransicionPlan() {
                                             <div className="flex items-start gap-2 font-semibold">
                                                 <AlertTriangle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
                                                 <span>
-                                                    Posibles equivalencias por confirmar con UNLu (no sumadas automáticamente)
+                                                    Equivalencias no directas (no se suman automáticamente)
                                                 </span>
                                             </div>
                                             <ul className="space-y-1 pl-5 list-disc">
@@ -419,7 +428,7 @@ function TransicionPlan() {
                                     )}
                                 </div>
 
-                                <div className="bg-white dark:bg-[#161D24] border border-[#E2E8F0] dark:border-[#2A3540] rounded-2xl p-5 space-y-4 flex flex-col justify-between">
+                                {!planOrigenCompleto && <div className="bg-white dark:bg-[#161D24] border border-[#E2E8F0] dark:border-[#2A3540] rounded-2xl p-5 space-y-4 flex flex-col justify-between">
                                     <div className="space-y-3">
                                         <div className="flex items-center justify-between border-b border-[#F1F5F9] dark:border-[#2A3540] pb-3 gap-2">
                                             <h3 className="font-semibold text-sm text-[#1E293B] dark:text-[#F1F5F9]">
@@ -435,10 +444,10 @@ function TransicionPlan() {
                                         {puedeCambiarseHoy ? (
                                             <div>
                                                 <p className="text-xs text-[#166534] dark:text-[#86EFAC] font-semibold mb-2">
-                                                    Podés cursar de inmediato en Plan {targetPlan}:
+                                                    Podés cursar en el Plan {targetPlan}:
                                                 </p>
                                                 <div className="flex flex-wrap gap-1.5">
-                                                    {resultadoHoy.avance1714.materiasCursables.map((m) => (
+                                                    {materiasHabilitadas.map((m) => (
                                                         <Chip key={m.codigo} size="sm" variant="flat" color="success" className="font-medium text-xs">
                                                             {m.codigo} · {m.nombre}
                                                         </Chip>
@@ -469,7 +478,7 @@ function TransicionPlan() {
                                             Consultar o reportar duda
                                         </Button>
                                     )}
-                                </div>
+                                </div>}
                             </div>
                         )}
                     </>

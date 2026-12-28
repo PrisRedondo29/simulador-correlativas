@@ -41,17 +41,17 @@ const useSimuladorMaterias = (materias, progreso, cuatri, setProgreso, progresoB
                     correlativasFaltantes = ["Todas las materias previas"];
                 }
             } else {
-                if (materia.correlativas.length > 0) {
-                    materia.correlativas.forEach(codigo => {
-                        if (progresoBase[codigo] !== "Cursado") {
-                            const correlativa = materias.find(mat => mat.codigo === codigo);
-                            correlativasFaltantes.push(correlativa?.nombre || codigo);
-                        }
-                    });
-                    esCursable = correlativasFaltantes.length === 0;
-                } else {
-                    esCursable = true;
-                }
+                const requeridas = [
+                    ...materia.correlativas,
+                    ...(materia.requisitosEspeciales?.materiasAprobadas || []),
+                ];
+                requeridas.forEach(codigo => {
+                    if (progresoBase[codigo] !== "Cursado") {
+                        const correlativa = materias.find(mat => mat.codigo === codigo);
+                        correlativasFaltantes.push(correlativa?.nombre || codigo);
+                    }
+                });
+                esCursable = correlativasFaltantes.length === 0;
             }
 
             if (esCursable) {

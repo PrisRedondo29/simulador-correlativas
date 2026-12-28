@@ -146,16 +146,16 @@ function ListaMaterias({ sourcePlan, targetPlan, materiasFiltradas, progreso }) 
                                                             <div className="col-span-full sm:col-span-11 flex items-start gap-2 rounded-xl border border-[#FDE68A] dark:border-[#5C4318] bg-[#FFFBEB] dark:bg-[#2D2210]/70 px-3 py-2 text-xs text-[#92400E] dark:text-[#FCD34D]">
                                                                 <AlertTriangle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
                                                                 <span>
-                                                                    <strong>{grupo.advisoryMessage || 'Posible equivalencia · confirmar con UNLu'}:</strong>{' '}
-                                                                    tu historial satisface la regla orientativa, pero no se acredita automáticamente hasta confirmación administrativa.
+                                                                    <strong>{grupo.advisoryMessage}.</strong>{' '}
+                                                                    No se suma a tu avance hasta que la reconozcan.
                                                                 </span>
                                                             </div>
                                                         )}
 
-                                                        {!grupo.esPendienteConfirmacion && grupo.esReglaAdvisory && !grupo.estaAprobada && (
+                                                        {!grupo.esPendienteConfirmacion && grupo.advisoryMessage && !grupo.estaAprobada && (
                                                             <div className="col-span-full sm:col-span-11 flex items-center gap-1.5 px-2 text-[11px] text-[#92400E] dark:text-[#FCD34D]">
                                                                 <Info size={12} className="shrink-0" aria-hidden="true" />
-                                                                <span>Equivalencia sujeta a confirmación administrativa UNLu.</span>
+                                                                <span>{grupo.advisoryMessage}.</span>
                                                             </div>
                                                         )}
                                                     </div>
