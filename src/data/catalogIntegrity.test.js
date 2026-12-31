@@ -183,7 +183,7 @@ describe('catalogIntegrity - Auditoría transversal de catálogo y referencias n
             }
         }
 
-        expect(pendingTargets.sort()).toEqual(['11289', '14034', '21279']);
+        expect(pendingTargets.sort()).toEqual(['14029', 'AO-1714', 'TES-1714']);
 
         // Verificación específica Res. HCS 836/24 (14031 requiere 11412 + 11417)
         const rule14031 = normalizedCatalog['14031'];

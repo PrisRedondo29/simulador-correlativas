@@ -1122,6 +1122,15 @@ export function parseSawebTexts(rawInputs, materiasPlan = [], options = {}) {
         eqTargetPlan,
     );
 
+    // La equivalencia 17.13 -> optativas se consulta; las cursadas dentro del 17.14 son propias del plan.
+    if (detectedPlan === eqTargetPlan && scopedCatalog['AO-1714']) {
+        scopedCatalog['AO-1714'] = {
+            ...scopedCatalog['AO-1714'],
+            validationStatus: 'confirmed',
+            applicationMode: 'automatic',
+        };
+    }
+
     const optativaCandidateCodes = externalRecords
         .filter(
             (ext) =>

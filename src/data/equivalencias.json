@@ -354,12 +354,11 @@
         }
       ]
     },
-    "validationStatus": "pending_confirmation",
-    "applicationMode": "advisory",
+    "validationStatus": "confirmed",
+    "applicationMode": "automatic",
     "usagePolicy": "exclusive",
     "priority": 10,
-    "advisoryMessage": "Posible equivalencia · confirmar con UNLu",
-    "notas": "Vincula 21279 (Gestión de Soluciones Innovadoras) con la optativa 21420 (Taller de Emprendimientos Tecnológicos) según Anexo VI; sujeta a confirmación administrativa UNLu y a regla de no doble cómputo con AO-1714.",
+    "notas": "Equivalencia directa con la optativa 21420 según el Anexo VI. La optativa usada acá no se cuenta de nuevo.",
     "source": {
       "resolution": "Res. HCS 260/24",
       "annex": "Anexo VI"
@@ -573,12 +572,11 @@
         }
       ]
     },
-    "validationStatus": "pending_confirmation",
-    "applicationMode": "advisory",
+    "validationStatus": "confirmed",
+    "applicationMode": "automatic",
     "usagePolicy": "shared",
     "priority": 100,
-    "advisoryMessage": "Posible equivalencia · confirmar con UNLu",
-    "notas": "Alternativa histórica entre 41408 (17.13) y 11408 (plan histórico); pendiente de confirmación formal de UNLu para consolidar automáticamente.",
+    "notas": "Alternativas del Anexo VI: 41408 (17.13) o 11408 (plan histórico). Alcanza con una.",
     "source": {
       "resolution": "Res. HCS 260/24",
       "annex": "Anexo VI"
@@ -621,12 +619,11 @@
         }
       ]
     },
-    "validationStatus": "pending_confirmation",
-    "applicationMode": "advisory",
+    "validationStatus": "confirmed",
+    "applicationMode": "automatic",
     "usagePolicy": "shared",
     "priority": 100,
-    "advisoryMessage": "Posible equivalencia · confirmar con UNLu",
-    "notas": "Alternativa histórica entre 11089 (17.13) y 10043 (plan histórico); pendiente de confirmación formal de UNLu para consolidar automáticamente.",
+    "notas": "Alternativas del Anexo VI: 11089 (17.13) o 10043 (plan histórico). Alcanza con una.",
     "source": {
       "resolution": "Res. HCS 260/24",
       "annex": "Anexo VI"
@@ -680,10 +677,12 @@
         { "allOf": ["OP1", "OP2", "OP3"] }
       ]
     },
-    "validationStatus": "confirmed",
-    "applicationMode": "automatic",
+    "validationStatus": "pending_confirmation",
+    "applicationMode": "advisory",
     "usagePolicy": "exclusive",
     "priority": 50,
+    "advisoryMessage": "No es directa · consultá con la Coordinación de la Carrera",
+    "notas": "El Anexo VI deja el reconocimiento de Actividades Optativas a evaluación de la Coordinación de la Carrera.",
     "source": {
       "resolution": "Res. HCS 260/24",
       "annex": "Anexo VI"
@@ -699,10 +698,12 @@
         { "allOf": ["11095"] }
       ]
     },
-    "validationStatus": "confirmed",
-    "applicationMode": "automatic",
+    "validationStatus": "pending_confirmation",
+    "applicationMode": "advisory",
     "usagePolicy": "shared",
     "priority": 100,
+    "advisoryMessage": "No es directa · consultá con la Coordinación de la Carrera",
+    "notas": "No figura en la tabla de equivalencias del Anexo VI.",
     "source": {
       "resolution": "Res. HCS 260/24",
       "annex": "Anexo VI"
@@ -718,10 +719,12 @@
         { "allOf": ["11085"] }
       ]
     },
-    "validationStatus": "confirmed",
-    "applicationMode": "automatic",
+    "validationStatus": "pending_confirmation",
+    "applicationMode": "advisory",
     "usagePolicy": "shared",
     "priority": 100,
+    "advisoryMessage": "No es directa · consultá con la Coordinación de la Carrera",
+    "notas": "No figura en la tabla de equivalencias del Anexo VI. La relación con 11085 es orientativa.",
     "source": {
       "resolution": "Res. HCS 260/24",
       "annex": "Anexo VI"

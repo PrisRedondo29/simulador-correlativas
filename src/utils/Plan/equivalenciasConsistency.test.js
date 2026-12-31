@@ -41,9 +41,10 @@ const wrapper = ({ children }) => React.createElement(PlanProvider, null, childr
  * - 11412 (Aprobado) + 11417 (Promocionado) -> 14031 [AND Res. HCS 836/24]
  * - 41407 (Aprobado) -> 41407 [directa mismo código sin regla explícita]
  * - 11075 (Regular) -> NO acredita 11275 ni 14030 [Regular jamás acredita equivalencia]
- * - 11089 (Aprobado) -> 11289 [OR pending_confirmation/advisory, no consolida]
- * - 41408 (Promocionado) -> 14034 [OR pending_confirmation/advisory, no consolida]
- * - OP1 -> 21420 (Aprobado) -> 21279 [pending_confirmation/advisory, AO-1714 no acredita]
+ * - 11089 (Aprobado) -> 11289 [OR, directa Anexo VI]
+ * - 41408 (Promocionado) -> 14034 [OR, directa Anexo VI]
+ * - OP1 -> 21420 (Aprobado) -> 21279 [directa Anexo VI, AO-1714 no acredita]
+ * - 11085 (Aprobado) -> 14029 [no figura en el Anexo VI: advisory, no consolida]
  */
 const HISTORIAL_1713_PROGRESO = {
     11071: 'Promocionado',
@@ -56,6 +57,7 @@ const HISTORIAL_1713_PROGRESO = {
     11075: 'Regular',
     11089: 'Aprobado',
     41408: 'Promocionado',
+    11085: 'Aprobado',
     OP1: 'Aprobado',
 };
 
@@ -79,6 +81,7 @@ ingresó a la Universidad en el año 2023, correspondientes a la carrera de LIC.
 11417 P-TEORIA DE LA COMPUTACION II 9(NUEVE) 0620-010 15-07-2025
 11089 R-SISTEMAS INTELIGENTES 8(OCHO) 0630-005 18-07-2025
 41408 P-MODELOS, SIMULACION Y TEORIA DE LA DECISION 9(NUEVE) 0631-002 19-07-2025
+11085 R-ADMINISTRACION Y GESTION DE REDES 7(SIETE) 0613-043 19-07-2025
 21420 P-TALLER DE EMPRENDIMIENTOS TECNOLOGICOS (OPT.) 9(NUEVE) 0651-010 20-07-2025
 
 CURSADAS
@@ -88,16 +91,19 @@ CURSADAS
 const EXPECTED_CONSOLIDATED = [
     '11271',
     '11274',
+    '11289',
     '13014',
     '13021',
     '14026',
     '14028',
     '14031',
+    '14034',
     '19054',
+    '21279',
     '41407',
 ];
 
-const EXPECTED_ADVISORY = ['11289', '14034', '21279'];
+const EXPECTED_ADVISORY = ['14029'];
 
 describe('equivalenciasConsistency - Coherencia cross-módulo en los 5 consumidores', () => {
     beforeEach(() => {
@@ -271,7 +277,7 @@ describe('equivalenciasConsistency - Coherencia cross-módulo en los 5 consumido
         expect(projRes.items['41407']?.columna).toBe(2);
         expect(projRes.items['14031']?.columna).toBe(3);
 
-        for (const noConsolidada of ['11275', '14030', '11289', '14034', '21279']) {
+        for (const noConsolidada of ['11275', '14030', '14029']) {
             expect(projRes.items[noConsolidada]?.estado).not.toBe('Aprobada');
         }
     });

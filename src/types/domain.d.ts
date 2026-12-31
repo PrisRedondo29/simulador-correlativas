@@ -46,6 +46,8 @@ export interface RequisitosEspecialesMateria {
     minimoHorasAprobadas?: number;
     minimoCreditos?: number;
     aniosCompletosAprobados?: Array<number | string>;
+    /** Códigos que deben estar acreditados para cursar, sin ser correlativas del cuadro. */
+    materiasAprobadas?: string[];
     descripcion?: string;
 }
 
@@ -63,7 +65,8 @@ export interface RequisitoFaltanteEspecial {
         | 'minimo_materias_aprobadas'
         | 'minimo_horas_aprobadas'
         | 'minimo_creditos'
-        | 'anio_completo_aprobado';
+        | 'anio_completo_aprobado'
+        | 'materia_aprobada';
     mensaje: string;
     actual: number;
     requerido: number;
@@ -788,6 +791,9 @@ export interface ElegibilidadTransicion {
     anioHabilitado: number;
     cuatrimestreHabilitado: number;
     periodoHabilitado: string;
+    /** Materias del plan destino que se dictan en el cuatrimestre anunciado. */
+    materiasHabilitadas: Materia[];
+    planOrigenCompleto: boolean;
     resultadoHoy: ResultadoTransicion | undefined;
     mensajePrincipal: string;
     recomendacionCorta: string;

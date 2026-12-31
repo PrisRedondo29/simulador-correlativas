@@ -58,7 +58,7 @@ function HeaderEquivalencias({
                             variant="flat"
                             className="font-semibold text-xs bg-[#FFFBEB] dark:bg-[#2D2210] text-[#92400E] dark:text-[#FCD34D] border border-[#FDE68A] dark:border-[#5C4318]"
                         >
-                            {posiblesEquivalencias} por confirmar (UNLu)
+                            {posiblesEquivalencias} a consultar
                         </Chip>
                     )}
                     {esMasEficiente && horasDiferencia > 0 && (

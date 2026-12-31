@@ -158,9 +158,9 @@ describe('transicionUtils - Reglas Res. HCS 89/2025 (17.13 -> 17.14)', () => {
         expect(aprobadas2).toContain('14031');
     });
 
-    it('reporta 11289, 14034 y 21279 (vía OP1/21420) como advisory sin sumarlas al progreso consolidado y evita doble cómputo exclusivo', () => {
+    it('suma 11289, 14034 y 21279 (vía OP1/21420) como directas, deja 14029 para consultar y evita doble cómputo exclusivo', () => {
         const res = evaluarTransicionCompleta({
-            progreso: { '11089': 'Aprobado', '41408': 'Promocionado', OP1: 'Aprobado' },
+            progreso: { '11089': 'Aprobado', '41408': 'Promocionado', '11085': 'Aprobado', OP1: 'Aprobado' },
             progresoDetalles: { OP1: { codigoOptativa: '21420' } },
             materias1713,
             materias1714,
@@ -169,17 +169,11 @@ describe('transicionUtils - Reglas Res. HCS 89/2025 (17.13 -> 17.14)', () => {
         });
 
         const aprobadas = res.avance1714.listaAprobadas.map((m) => m.codigo);
-        expect(aprobadas).not.toContain('11289');
-        expect(aprobadas).not.toContain('14034');
-        expect(aprobadas).not.toContain('21279');
-        expect(res.equivalenciasReconocidasCount).toBe(0);
-        expect(res.equivalenciasPorConfirmar?.map((x) => x.targetCode).sort()).toEqual([
-            '11289',
-            '14034',
-            '21279',
-        ]);
+        expect([...aprobadas].sort()).toEqual(['11289', '14034', '21279']);
+        expect(res.equivalenciasReconocidasCount).toBe(3);
+        expect(res.equivalenciasPorConfirmar?.map((x) => x.targetCode)).toEqual(['14029']);
         expect(res.equivalenciasPorConfirmar?.[0]?.message).toBe(
-            'Posible equivalencia · confirmar con UNLu',
+            'No es directa · consultá con la Coordinación de la Carrera',
         );
 
         const customCatalog = {
@@ -232,10 +226,10 @@ describe('transicionUtils - Reglas Res. HCS 89/2025 (17.13 -> 17.14)', () => {
         expect(sinAvance.diferenciaNominalHoras).toBe(218);
         expect(sinAvance.diferenciaHoras).toBe(218);
 
-        // Con materias que existen en 17.13 pero no se trasladan automáticamente (ej. 11089 pendiente de confirmación),
+        // Con materias que existen en 17.13 pero no se trasladan automáticamente (ej. 11085, que no es equivalencia directa),
         // el ahorro individual real baja (< 218 o negativo) mientras diferenciaNominalHoras sigue siendo 218.
         const conAvanceNoEquiv = evaluarTransicionCompleta({
-            progreso: { 11089: 'Aprobado', 41408: 'Aprobado' },
+            progreso: { 11085: 'Aprobado', 11079: 'Aprobado' },
             materias1713,
             materias1714,
             equivalenciasData,

@@ -519,7 +519,7 @@ Promedio (incluyendo aplazos): 6,60 (SEIS CON SESENTA CENTESIMOS)
         expect(promedio.promedioConAplazos).toBe(6.6); // 251 / 38 = 6.6052... -> truncado a 6.60
     });
 
-    it('ordena múltiples optativas (OPT.) cronológicamente en OP1, OP2 y OP3 y homologa AO-1714 al reunir 3 en Plan 17.14', () => {
+    it('ordena múltiples optativas (OPT.) cronológicamente en OP1, OP2 y OP3 y deja AO-1714 para consultar en Plan 17.14', () => {
         const plan1713Materias =
             sistemasPlanes.find((p) => p.plan_numero === '17.13')?.materias || [];
         const plan1714Materias =
@@ -553,14 +553,13 @@ correspondientes a la carrera de LIC.EN SISTEMAS DE INFORMACION, Plan 1713:
             notaFinal: 10,
         });
 
-        // En Plan 17.14 las 3 optativas externas se homologan en AO-1714 sin quedar como omitidas
+        // Res. HCS 260/24: el pase de optativas 17.13 a AO-1714 lo evalúa la Coordinación
         const parsed1714 = parseSawebTexts(multiOptText, plan1714Materias);
-        expect(parsed1714.counts.Omitidas).toBe(0);
-        expect(parsed1714.progreso['AO-1714']).toBe('Aprobado');
-        expect(parsed1714.progresoDetalles['AO-1714']?.notaFinal).toBe(9);
+        expect(parsed1714.progreso['AO-1714']).toBe('Bloqueado');
+        expect(parsed1714.advisoryEquivalencias.map((x) => x.targetCode)).toEqual(['AO-1714']);
     });
 
-    it('acredita 14031 solo con 11412 + 11417 y mantiene 11289/14034/21279 como advisory en analítico 17.13 importado en 17.14', () => {
+    it('acredita 14031 solo con 11412 + 11417 y reconoce 11289/14034/21279 como directas en analítico 17.13 importado en 17.14', () => {
         const plan1714Materias =
             sistemasPlanes.find((p) => p.plan_numero === '17.14')?.materias || [];
 
@@ -576,19 +575,11 @@ correspondientes a la carrera de LIC.EN SISTEMAS DE INFORMACION, Plan 1713:
         // Solo 11412 sin 11417 NO acredita 14031
         expect(parcialRes.progreso['14031']).not.toBe('Aprobado');
         expect(parcialRes.progreso['14031']).not.toBe('Promocionado');
-        // 11289, 14034 y 21279 quedan en advisoryEquivalencias (UX Opción A) y no en progreso
-        expect(parcialRes.progreso['11289']).not.toBe('Aprobado');
-        expect(parcialRes.progreso['11289']).not.toBe('Promocionado');
-        expect(parcialRes.progreso['14034']).not.toBe('Promocionado');
-        expect(parcialRes.progreso['21279']).not.toBe('Promocionado');
-        expect(parcialRes.advisoryEquivalencias?.map((x) => x.targetCode).sort()).toEqual([
-            '11289',
-            '14034',
-            '21279',
-        ]);
-        expect(parcialRes.advisoryEquivalencias?.[0]?.message).toBe(
-            'Posible equivalencia · confirmar con UNLu',
-        );
+        // 11289, 14034 y 21279 son directas según el Anexo VI de la Res. HCS 260/24
+        expect(parcialRes.progreso['11289']).toBe('Promocionado');
+        expect(parcialRes.progreso['14034']).toBe('Promocionado');
+        expect(parcialRes.progreso['21279']).toBe('Promocionado');
+        expect(parcialRes.advisoryEquivalencias).toEqual([]);
 
         const completoText = `
 ${parcialText}
@@ -707,7 +698,7 @@ consta que PEREZ GOMEZ, MARIA SOL, DNI: 38.456.789, Nº de Legajo 196677, ingres
         expect(parsed.progreso['11271']).toBe('Promocionado');
         expect(parsed.progreso['11274']).toBe('Aprobado');
         expect(parsed.progreso['19054']).toBe('Aprobado');
-        expect(parsed.advisoryEquivalencias.map((x) => x.targetCode)).toContain('21279');
+        expect(parsed.progreso['21279']).toBe('Promocionado');
 
         const serializedParsed = JSON.stringify(parsed);
         const serializedMerged = JSON.stringify(merged);

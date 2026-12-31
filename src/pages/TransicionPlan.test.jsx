@@ -108,6 +108,22 @@ describe('TransicionPlan - Veredicto directo sin clic extra', () => {
         expect(screen.queryByText(/Evaluar si me corresponde el cambio/i)).toBeNull();
     });
 
+    it('con el Plan 17.13 completo no propone esperar ni simular el cambio', async () => {
+        storageRepository.setProgreso('17.13', { 11071: 'Aprobado', 11072: 'Aprobado', 11073: 'Promocionado' });
+
+        render(
+            <MemoryRouter initialEntries={['/cambio-plan']}>
+                <TransicionPlan />
+            </MemoryRouter>,
+        );
+
+        await waitFor(() => {
+            expect(screen.getByText('Ya completaste el Plan 17.13: no necesitás cambiarte.')).toBeTruthy();
+        });
+        expect(screen.queryByText(/Por qué esperar/i)).toBeNull();
+        expect(screen.queryByRole('button', { name: /Simular cambio de plan/i })).toBeNull();
+    });
+
     it('muestra el estado vacío cuando todavía no hay materias cargadas en Plan 17.13', async () => {
         render(
             <MemoryRouter initialEntries={['/cambio-plan']}>
@@ -121,7 +137,7 @@ describe('TransicionPlan - Veredicto directo sin clic extra', () => {
         expect(screen.queryByText('Comparativa de Avance')).toBeNull();
     });
 
-    it('muestra aviso amarillo en UX Opción A cuando hay posibles equivalencias por confirmar con UNLu', async () => {
+    it('muestra aviso amarillo en UX Opción A cuando hay equivalencias no directas para consultar', async () => {
         mockGetPlanByNumber.mockImplementation((planNum) =>
             Promise.resolve(
                 planNum === '17.14'
@@ -185,11 +201,11 @@ describe('TransicionPlan - Veredicto directo sin clic extra', () => {
 
         await waitFor(() => {
             expect(
-                screen.getByText(/Posibles equivalencias por confirmar con UNLu/i),
+                screen.getByText(/Equivalencias no directas/i),
             ).toBeTruthy();
         });
         expect(screen.getByText(/11289 · Inteligencia Artificial/i)).toBeTruthy();
-        expect(screen.getByText(/Posible equivalencia · confirmar con UNLu/i)).toBeTruthy();
+        expect(screen.getByText(/No es directa · consultá con la Coordinación de la Carrera/i)).toBeTruthy();
     });
 
     it('separa la diferencia nominal (218 hs) del ahorro individual real calculado en horas restantes', async () => {

@@ -160,15 +160,15 @@ function Simulador({ plan: initialPlan }) {
             materias1713: basePlanMaterias,
             materias1714: targetPlanData.materiasTarget,
             equivalenciasData: targetPlanData.equivalencias || {},
-            anioActual: new Date().getFullYear(),
+            progresoDetalles: progresoDetallesReal || {},
             sourcePlan: '17.13',
             targetPlan: '17.14',
         });
         return {
-            anio: eleg.puedeCambiarseHoy ? eleg.anioEvaluado : eleg.anioHabilitado,
+            anio: eleg.anioHabilitado,
             cuatri: String(eleg.cuatrimestreHabilitado || 1),
         };
-    }, [plan, targetPlanData, basePlanMaterias, progresoReal]);
+    }, [plan, targetPlanData, basePlanMaterias, progresoReal, progresoDetallesReal]);
 
     const planTransition = React.useMemo(
         () =>
