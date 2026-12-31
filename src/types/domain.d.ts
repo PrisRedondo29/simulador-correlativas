@@ -956,7 +956,8 @@ export interface SyncBundleSummary {
 export type SyncConflictReason =
     | 'divergent_login'
     | 'revision_conflict'
-    | 'account_mismatch';
+    | 'account_mismatch'
+    | 'unowned_local';
 
 export interface SyncConflictContext {
     reason: SyncConflictReason;
@@ -966,6 +967,7 @@ export interface SyncConflictContext {
     remoteSummary: SyncBundleSummary | null;
     remoteRevision: number | null;
     remoteBundle: AcademicSyncBundle | null;
+    remoteConfig?: UserCloudConfig | null;
     previousUid?: string | null;
     currentUid?: string | null;
 }
@@ -996,7 +998,8 @@ export type SyncConciliationOutcome =
     | 'adopt_remote'
     | 'keep_local_pending'
     | 'conflict'
-    | 'account_mismatch';
+    | 'account_mismatch'
+    | 'unowned_local';
 
 export interface SyncConciliationResult {
     outcome: SyncConciliationOutcome;
@@ -1006,6 +1009,7 @@ export interface SyncConciliationResult {
     remoteSummary: SyncBundleSummary;
     remoteRevision: number;
     remoteBundle: AcademicSyncBundle;
+    remoteConfig?: UserCloudConfig | null;
     previousUid: string | null;
     currentUid: string | null;
 }

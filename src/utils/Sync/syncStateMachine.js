@@ -576,6 +576,7 @@ export function summarizeAcademicBundle(rawBundle) {
  *
  * Garantías:
  *  - Nunca mezcla silenciosamente datos locales de un `lastSyncedUid` con otra cuenta (`account_mismatch`).
+ *  - Nunca asigna a la cuenta datos locales sin dueño (`unowned_local`) sin que la persona elija.
  *  - Nunca decide sobrescribir datos divergentes sin intervención del usuario (`conflict`).
  *  - Si el contenido canónico coincide (`localHash === remoteHash`), declara `in_sync`.
  *
@@ -620,10 +621,12 @@ export function evaluarConciliacionSync({
         outcome = 'in_sync';
     } else if (localSummary.isEmpty && !remoteSummary.isEmpty) {
         outcome = 'adopt_remote';
-    } else if (!localSummary.isEmpty && remoteSummary.isEmpty) {
-        outcome = 'keep_local_pending';
     } else if (localHash === remoteHash) {
         outcome = 'in_sync';
+    } else if (normalizedCurrentUid && !normalizedLastUid) {
+        outcome = 'unowned_local';
+    } else if (remoteSummary.isEmpty) {
+        outcome = 'keep_local_pending';
     } else {
         outcome = 'conflict';
     }
@@ -824,6 +827,7 @@ export function transitionSyncState(state, action) {
                 remoteSummary,
                 remoteRevision,
                 remoteBundle,
+                remoteConfig = null,
                 previousUid,
                 currentUid,
             } = conciliation;
@@ -849,7 +853,7 @@ export function transitionSyncState(state, action) {
                 };
             }
 
-            if (outcome === 'conflict') {
+            if (outcome === 'conflict' || outcome === 'unowned_local') {
                 return {
                     ...state,
                     status: SYNC_STATUS.CONFLICT,
@@ -857,13 +861,14 @@ export function transitionSyncState(state, action) {
                     errorCode: null,
                     errorMessage: null,
                     conflict: {
-                        reason: 'divergent_login',
+                        reason: outcome === 'unowned_local' ? 'unowned_local' : 'divergent_login',
                         localHash,
                         remoteHash,
                         localSummary,
                         remoteSummary,
                         remoteRevision,
                         remoteBundle,
+                        remoteConfig,
                         previousUid,
                         currentUid,
                     },
@@ -1075,8 +1080,14 @@ export function transitionSyncState(state, action) {
                 };
             }
 
+            // La pregunta por datos sin dueño deja de tener sentido si otra pestaña ya la respondió.
+            const ownershipSettled =
+                state.conflict?.reason === 'unowned_local' &&
+                (localEmpty || nextLastUid === currentUid);
+            const nextConflict = ownershipSettled ? null : state.conflict;
+
             // Si había conflicto local sin resolver en esta pestaña y no fue resuelto por otra, lo conservamos.
-            if (state.status === SYNC_STATUS.CONFLICT && state.conflict) {
+            if (state.status === SYNC_STATUS.CONFLICT && nextConflict) {
                 return {
                     ...state,
                     syncRevision: nextRevision,
@@ -1097,6 +1108,7 @@ export function transitionSyncState(state, action) {
                     lastSyncedUid: nextLastUid,
                     lastSyncedAt: nextLastAt,
                     pendingUploadHash: null,
+                    conflict: nextConflict,
                 };
             }
 
@@ -1108,6 +1120,7 @@ export function transitionSyncState(state, action) {
                 lastSyncedUid: nextLastUid ?? currentUid,
                 lastSyncedAt: nextLastAt,
                 pendingUploadHash: null,
+                conflict: nextConflict,
             };
         }
 

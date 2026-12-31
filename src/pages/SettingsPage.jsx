@@ -31,6 +31,7 @@ import storageRepository, { subscribeStorageChanges } from '../services/storageR
 import { getAvailableTours } from '../config/tutorialTours';
 import usePwaInstall from '../hooks/usePwaInstall';
 import DeleteAccountDialog from '../components/Settings/DeleteAccountDialog';
+import ImportUnownedDialog from '../components/Settings/ImportUnownedDialog';
 
 export default function SettingsPage({ plan, setPlan }) {
     const navigate = useNavigate();
@@ -56,6 +57,7 @@ export default function SettingsPage({ plan, setPlan }) {
         canSimulateTransition,
         transitionInfo,
     } = usePlanCapabilities();
+    const [pendingImport, setPendingImport] = useState(/** @type {string | null} */ (null));
     const availableTours = getAvailableTours(can);
     const { theme, setTheme } = useTheme();
     const activePlan = plan || career?.defaultPlan || DEFAULT_PLAN;
@@ -130,32 +132,45 @@ export default function SettingsPage({ plan, setPlan }) {
         });
     };
 
+    const importBackup = (rawText, options) => {
+        const res = importBackupJson(rawText, options);
+        if (res.requiresConfirmation) {
+            setPendingImport(rawText);
+            return;
+        }
+        if (!res.ok) {
+            addToast({
+                title: 'No se pudo importar',
+                description: res.error || 'El archivo no corresponde a un respaldo válido.',
+                color: 'danger',
+            });
+            return;
+        }
+        if (res.planActivo && setPlan) {
+            setPlan(res.planActivo);
+        }
+        addToast({
+            title: 'Respaldo importado',
+            description: res.backedUp
+                ? 'Se restauraron tus datos y se guardó una copia previa de seguridad.'
+                : 'Se cargaron los datos del archivo JSON correctamente.',
+            color: 'success',
+        });
+    };
+
+    const handleConfirmImport = () => {
+        const rawText = pendingImport;
+        setPendingImport(null);
+        importBackup(rawText, { confirmUnowned: true });
+    };
+
     const handleImportFileChange = async (event) => {
         const file = event.target.files?.[0];
         event.target.value = '';
         if (!file) return;
 
         try {
-            const rawText = await file.text();
-            const res = importBackupJson(rawText);
-            if (!res.ok) {
-                addToast({
-                    title: 'No se pudo importar',
-                    description: res.error || 'El archivo no corresponde a un respaldo válido.',
-                    color: 'danger',
-                });
-                return;
-            }
-            if (res.planActivo && setPlan) {
-                setPlan(res.planActivo);
-            }
-            addToast({
-                title: 'Respaldo importado',
-                description: res.backedUp
-                    ? 'Se restauraron tus datos y se guardó una copia previa de seguridad.'
-                    : 'Se cargaron los datos del archivo JSON correctamente.',
-                color: 'success',
-            });
+            importBackup(await file.text());
         } catch {
             addToast({
                 title: 'Error de lectura',
@@ -875,6 +890,12 @@ export default function SettingsPage({ plan, setPlan }) {
                     </CardBody>
                 </Card>
             </div>
+
+            <ImportUnownedDialog
+                isOpen={pendingImport !== null}
+                onConfirm={handleConfirmImport}
+                onCancel={() => setPendingImport(null)}
+            />
 
             <DeleteAccountDialog
                 isOpen={isDeleteDialogOpen}

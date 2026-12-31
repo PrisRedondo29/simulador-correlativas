@@ -97,10 +97,28 @@ export default function SyncModal() {
 
     const conflict = syncState.conflict;
     const isRevisionConflict = conflict?.reason === 'revision_conflict';
+    const isUnownedLocal = conflict?.reason === 'unowned_local';
     const hasRemoteData = Boolean(conflict?.remoteSummary && !conflict.remoteSummary.isEmpty);
     const isOffline = !syncState.isOnline;
 
     const getHeaderCopy = () => {
+        if (isUnownedLocal && hasRemoteData) {
+            return {
+                icon: 'fa-code-branch',
+                title: '¿Con qué avance querés seguir?',
+                description:
+                    'En este dispositivo hay avance sin cuenta, y tu cuenta ya tiene otro guardado. Elegí uno: no se mezclan.',
+                note: 'Si usás el de tu cuenta, guardamos una copia del avance de este dispositivo. Esa copia se borra al cerrar sesión. Si usás el de este dispositivo, reemplaza al que está en tu cuenta.',
+            };
+        }
+        if (isUnownedLocal) {
+            return {
+                icon: 'fa-cloud-arrow-up',
+                title: '¿Pasamos este avance a tu cuenta?',
+                description: `En este dispositivo hay avance que no está guardado en ninguna cuenta. Si es tuyo, podés pasarlo a tu cuenta${user?.email ? ` (${user.email})` : ''}. Si usás una computadora compartida, revisá primero que sea tuyo.`,
+                note: 'Si cancelás, el avance queda en este dispositivo y no se sube nada.',
+            };
+        }
         if (isRevisionConflict) {
             return {
                 icon: 'fa-code-branch',
@@ -123,6 +141,24 @@ export default function SyncModal() {
         setActionError(null);
         try {
             const res = await resolveSync(choice);
+            if (choice === 'cancel' && res?.ok) {
+                addToast({
+                    title: 'Sesión cerrada',
+                    description: 'El avance sigue en este dispositivo. No se subió nada.',
+                    color: 'success',
+                });
+                return;
+            }
+            if (res?.status === 'error') {
+                // La elección ya se aplicó y esta ventana se cerró: solo falló la subida.
+                addToast({
+                    title: 'No se pudo guardar en la nube',
+                    description:
+                        'Tu avance sigue en este dispositivo. Probá de nuevo con «Guardar en la nube».',
+                    color: 'warning',
+                });
+                return;
+            }
             if (!res?.ok) {
                 setActionError(
                     res?.message ||
@@ -183,30 +219,35 @@ export default function SyncModal() {
                         {copy.description}
                     </p>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div
+                        className={`grid grid-cols-1 gap-3 ${isUnownedLocal && !hasRemoteData ? '' : 'sm:grid-cols-2'}`}
+                    >
                         <SummaryCard
                             title="En este dispositivo"
-                            subtitle="Cambios locales actuales"
+                            subtitle={isUnownedLocal ? 'Avance sin cuenta' : 'Cambios locales actuales'}
                             icon="fa-laptop"
                             summary={conflict?.localSummary}
                         />
-                        <SummaryCard
-                            title="En la nube"
-                            subtitle={
-                                conflict?.remoteRevision
-                                    ? `Revisión v${conflict.remoteRevision}`
-                                    : user?.email || 'Cuenta actual'
-                            }
-                            icon="fa-cloud"
-                            summary={conflict?.remoteSummary}
-                            tone="brand"
-                        />
+                        {(!isUnownedLocal || hasRemoteData) && (
+                            <SummaryCard
+                                title={isUnownedLocal ? 'En tu cuenta' : 'En la nube'}
+                                subtitle={
+                                    conflict?.remoteRevision
+                                        ? `Revisión v${conflict.remoteRevision}`
+                                        : user?.email || 'Cuenta actual'
+                                }
+                                icon="fa-cloud"
+                                summary={conflict?.remoteSummary}
+                                tone="brand"
+                            />
+                        )}
                     </div>
 
                     <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] flex items-start gap-2 bg-[#F8FAFC] dark:bg-[#11171D] rounded-xl px-3 py-2 border border-[#E2E8F0] dark:border-[#2A3540]">
                         <i className="fa-solid fa-shield-halved text-[#005A36] dark:text-[#6EE7B7] mt-0.5 shrink-0" aria-hidden="true" />
                         <span>
-                            Antes de reemplazar los datos de este dispositivo con la nube, guardamos automáticamente una copia de recuperación local que podrás restaurar desde el indicador de nube.
+                            {copy.note ??
+                                'Antes de reemplazar los datos de este dispositivo con la nube, guardamos automáticamente una copia de recuperación local que podrás restaurar desde el indicador de nube.'}
                         </span>
                     </p>
 
@@ -235,7 +276,7 @@ export default function SyncModal() {
                                     ) : null
                                 }
                             >
-                                Usar datos de la nube
+                                {isUnownedLocal ? 'Usar el de mi cuenta' : 'Usar datos de la nube'}
                             </Button>
                         )}
 
@@ -251,17 +292,23 @@ export default function SyncModal() {
                                 ) : null
                             }
                         >
-                            Conservar este dispositivo y subir
+                            {!isUnownedLocal
+                                ? 'Conservar este dispositivo y subir'
+                                : hasRemoteData
+                                  ? 'Usar el de este dispositivo'
+                                  : 'Pasar a mi cuenta'}
                         </Button>
                     </div>
 
                     <button
                         type="button"
                         disabled={Boolean(busyAction)}
-                        onClick={() => handleChoice('keep_local')}
+                        onClick={() => handleChoice(isUnownedLocal ? 'cancel' : 'keep_local')}
                         className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8] hover:text-[#1E293B] dark:hover:text-white self-center sm:self-end py-1 cursor-pointer disabled:opacity-50"
                     >
-                        Conservar este dispositivo y subir más tarde
+                        {isUnownedLocal
+                            ? 'Cancelar y cerrar sesión'
+                            : 'Conservar este dispositivo y subir más tarde'}
                     </button>
                 </ModalFooter>
             </ModalContent>
