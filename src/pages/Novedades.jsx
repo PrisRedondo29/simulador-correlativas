@@ -92,7 +92,12 @@ export default function Novedades() {
                                                         <Button
                                                             size="sm"
                                                             variant="flat"
-                                                            onPress={() => navigate(item.route)}
+                                                            onPress={() =>
+                                                                navigate(
+                                                                    item.route,
+                                                                    item.state ? { state: item.state } : undefined,
+                                                                )
+                                                            }
                                                             className="rounded-xl text-xs font-semibold bg-[#F1F5F9] dark:bg-[#1E2730] text-[#005A36] dark:text-[#6EE7B7] border border-[#E2E8F0] dark:border-[#2A3540]"
                                                         >
                                                             {item.ctaLabel}

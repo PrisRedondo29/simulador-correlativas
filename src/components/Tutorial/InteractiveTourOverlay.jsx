@@ -16,6 +16,7 @@ import { trackTutorial } from "../../services/analyticsService";
 export default function InteractiveTourOverlay({
   tour,
   ready = true,
+  autoStartPaused = false,
   triggerPlacement = "inline",
   onBeforeStep = null,
   openRequestKey = 0,
@@ -67,7 +68,8 @@ export default function InteractiveTourOverlay({
       return () => clearTimeout(timer);
     }
 
-    if (isOpenRef.current) return undefined;
+    // Con un modal abierto (ej. acceso directo desde Novedades) el recorrido espera a que se cierre
+    if (isOpenRef.current || autoStartPaused) return undefined;
 
     const seenVersion = storageRepository.getTutorialVersionSeen(tour.id);
     const currentPrefs = storageRepository.getTutorialPrefs();
@@ -76,7 +78,7 @@ export default function InteractiveTourOverlay({
       return () => clearTimeout(timer);
     }
     return undefined;
-  }, [ready, tour, steps.length, location.state, location.pathname, navigate, startTour]);
+  }, [ready, autoStartPaused, tour, steps.length, location.state, location.pathname, navigate, startTour]);
 
   // Apertura manual solicitada desde controles externos (ej. botón en panel o HUD)
   useEffect(() => {
@@ -382,6 +384,7 @@ InteractiveTourOverlay.propTypes = {
     ).isRequired,
   }),
   ready: PropTypes.bool,
+  autoStartPaused: PropTypes.bool,
   triggerPlacement: PropTypes.oneOf(["inline", "floating", "hidden"]),
   onBeforeStep: PropTypes.func,
   openRequestKey: PropTypes.number,

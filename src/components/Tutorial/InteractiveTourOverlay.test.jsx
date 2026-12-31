@@ -182,6 +182,25 @@ describe('InteractiveTourOverlay', () => {
         });
     });
 
+    it('espera a que se cierre el modal abierto antes de arrancar automáticamente', () => {
+        const ui = (paused) => (
+            <MemoryRouter>
+                <InteractiveTourOverlay tour={SAMPLE_TOUR} ready={true} autoStartPaused={paused} />
+            </MemoryRouter>
+        );
+        const { rerender } = render(ui(true));
+        act(() => {
+            vi.advanceTimersByTime(1000);
+        });
+        expect(screen.queryByRole('dialog')).toBeNull();
+
+        rerender(ui(false));
+        act(() => {
+            vi.advanceTimersByTime(500);
+        });
+        expect(screen.getByRole('dialog')).toBeTruthy();
+    });
+
     it('no arranca automáticamente si ya vio la versión, pero vuelve a arrancar si sube a v2', () => {
         storageRepository.setTutorialVersionSeen('mis_materias', 1);
         const { unmount } = renderTour(SAMPLE_TOUR);

@@ -26,8 +26,13 @@ vi.mock('@heroui/react', () => {
 import WhatsNewModal from './WhatsNewModal';
 
 function PathSpy() {
-    const { pathname } = useLocation();
-    return <span data-testid="path-spy">{pathname}</span>;
+    const { pathname, state } = useLocation();
+    return (
+        <>
+            <span data-testid="path-spy">{pathname}</span>
+            <span data-testid="state-spy">{JSON.stringify(state)}</span>
+        </>
+    );
 }
 
 describe('WhatsNewModal - Novedades 2.0.0 para usuarios recurrentes vs nuevos', () => {
@@ -76,6 +81,22 @@ describe('WhatsNewModal - Novedades 2.0.0 para usuarios recurrentes vs nuevos', 
             </MemoryRouter>,
         );
         expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    it('el acceso al importador de analítico lleva a Mis Materias pidiendo abrir su modal', () => {
+        storageRepository.setOnboardingVersionCompleted(CURRENT_ONBOARDING_VERSION, { silent: true });
+
+        render(
+            <MemoryRouter initialEntries={['/']}>
+                <PathSpy />
+                <WhatsNewModal />
+            </MemoryRouter>,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: /Importar Analítico/i }));
+
+        expect(screen.getByTestId('path-spy').textContent).toBe('/mis-materias');
+        expect(JSON.parse(screen.getByTestId('state-spy').textContent)).toEqual({ openSawebImport: true });
     });
 
     it('se abre automáticamente cuando un usuario recurrente de v1.x completa u omite el OnboardingGate (sin silenciar last_seen_release_version)', () => {

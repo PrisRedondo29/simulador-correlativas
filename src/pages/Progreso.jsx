@@ -48,22 +48,23 @@ export default function Progreso() {
 
   const { onSawebImportOpen } = dashboard;
 
-  useEffect(() => {
-    if (!plan || cargandoPlan || !location.state?.openSawebImport) return;
-    onSawebImportOpen();
-    const nextState = { ...location.state };
-    delete nextState.openSawebImport;
-    navigate(location.pathname, {
-      replace: true,
-      state: Object.keys(nextState).length > 0 ? nextState : null,
-    });
-  }, [plan, cargandoPlan, location.pathname, location.state, navigate, onSawebImportOpen]);
-
   const {
     isOpen: isExportPdfOpen,
     onOpen: onExportPdfOpen,
     onOpenChange: onExportPdfOpenChange,
   } = useDisclosure();
+
+  useEffect(() => {
+    if (!plan || cargandoPlan) return;
+    const { openSawebImport, openExportPdf, ...nextState } = location.state || {};
+    if (!openSawebImport && !openExportPdf) return;
+    if (openSawebImport) onSawebImportOpen();
+    else onExportPdfOpen();
+    navigate(location.pathname, {
+      replace: true,
+      state: Object.keys(nextState).length > 0 ? nextState : null,
+    });
+  }, [plan, cargandoPlan, location.pathname, location.state, navigate, onSawebImportOpen, onExportPdfOpen]);
 
   const handleBeforeTourStep = useCallback(
     (step) => {
@@ -105,6 +106,7 @@ export default function Progreso() {
       <InteractiveTourOverlay
         tour={TUTORIAL_TOURS[TOUR_IDS.MIS_MATERIAS]}
         ready={!cargandoPlan && materias.length > 0}
+        autoStartPaused={dashboard.isSawebImportOpen || isExportPdfOpen}
         triggerPlacement="inline"
         onBeforeStep={handleBeforeTourStep}
       />

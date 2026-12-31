@@ -82,7 +82,7 @@ function DeleteAccountDialogContent({
             )}
 
             <div className="rounded-xl bg-[#F8FAFC] dark:bg-[#1E2730] border border-[#E2E8F0] dark:border-[#2A3540] p-3 text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-                Los mensajes enviados previamente por el formulario de contacto (EmailJS) y las métricas técnicas agregadas sin datos académicos (GA4 y registros de error sanitizados) no se borran automáticamente desde el navegador.
+                Eliminar la cuenta no borra automáticamente los mensajes que enviaste por el formulario de contacto (EmailJS) ni los datos ya enviados si diste tu consentimiento para la analítica de uso (PostHog) o, por separado, para los diagnósticos de errores (Sentry). En el Aviso legal y privacidad te contamos qué incluye cada servicio y cómo solicitar la supresión de tu analítica.
             </div>
 
             {onExportBackup && (
