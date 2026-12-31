@@ -64,26 +64,55 @@ const isAcademicStorageKey = (key) =>
         key.startsWith('cursada+') ||
         key === 'academic_bundle');
 
-const clearLocalDataOwnedByAnotherSession = (uid) => {
-    const meta = storageRepository.getSyncMeta();
-    const hasAcademicData = !isAcademicBundleEmpty(storageRepository.readAcademicBundle());
-    const hasLegacyAcademicBundle =
-        storageRepository.getRaw(STORAGE_KEYS.ACADEMIC_BUNDLE) !== null;
-    const hasAcademicPlan = storageRepository.getPlanActivo() !== null;
-    const hasRecoveryBackup = Boolean(storageRepository.getRecoveryBackup());
-    const belongsToAnotherSession = meta?.lastSyncedUid && meta.lastSyncedUid !== uid;
-    const isUnownedLocalData =
-        !meta?.lastSyncedUid &&
-        (hasAcademicData || hasLegacyAcademicBundle || hasAcademicPlan || hasRecoveryBackup);
+const getLocalOwnerUid = () => storageRepository.getSyncMeta()?.lastSyncedUid ?? null;
 
-    if (!belongsToAnotherSession && !isUnownedLocalData) return false;
-    storageRepository.clearLocalUserData({
-        reason: 'identity-change',
-        previousUid: meta?.lastSyncedUid ?? null,
-        targetUid: uid,
-    });
-    return true;
+/** Avance cargado sin cuenta (o por la v1): nadie puede borrarlo ni subirlo sin que la persona elija. */
+const hasUnownedLocalData = () =>
+    !getLocalOwnerUid() && !isAcademicBundleEmpty(storageRepository.readAcademicBundle());
+
+/** Registra a quién pertenecen los datos del dispositivo sin afirmar que estén sincronizados. */
+const setLocalOwner = (uid) =>
+    storageRepository.setSyncMeta(
+        {
+            syncRevision: null,
+            lastSyncedHash: null,
+            lastSyncedUid: uid,
+            lastSyncedAt: null,
+            unit: SYNC_UNITS.ACADEMIC,
+        },
+        { silent: true },
+    );
+
+const hasUnsyncedOwnedChanges = () => {
+    const meta = storageRepository.getSyncMeta();
+    if (!meta?.lastSyncedUid) return false;
+    const bundle = storageRepository.readAcademicBundle();
+    if (isAcademicBundleEmpty(bundle) && !meta.lastSyncedHash) return false;
+    return computeBundleHash(bundle) !== meta.lastSyncedHash;
 };
+
+/** Descarta únicamente lo que pertenece a otro UID. Los datos sin dueño no se tocan. */
+const clearLocalDataOwnedByAnotherSession = (uid) => {
+    const ownerUid = getLocalOwnerUid();
+    if (ownerUid && ownerUid !== uid) {
+        storageRepository.clearLocalUserData({
+            reason: 'identity-change',
+            previousUid: ownerUid,
+            targetUid: uid,
+        });
+        return true;
+    }
+
+    const backupUid = storageRepository.getRecoveryBackup()?.sourceUid;
+    if (backupUid && backupUid !== uid) {
+        storageRepository.clearRecoveryBackup({ silent: true });
+        return true;
+    }
+    return false;
+};
+
+const UNOWNED_OFFLINE_MESSAGE =
+    'No pudimos consultar la nube. El avance de este dispositivo sigue intacto. Cuando vuelva la conexión, te vamos a preguntar si querés pasarlo a tu cuenta.';
 
 const getNavigatorOnline = () =>
     typeof navigator === 'undefined' ? true : Boolean(navigator.onLine);
@@ -266,7 +295,20 @@ export function AuthProvider({ children }) {
     // --- Conciliación segura ---
     const reconcileWithCloud = useCallback(
         async (firebaseUser, { prefetchedCloud = null } = {}) => {
-            const cloudRes = prefetchedCloud ?? (await fetchCloudBundle(firebaseUser.uid));
+            let cloudRes = prefetchedCloud;
+            if (!cloudRes) {
+                // Reintento para preguntar por datos sin dueño: si mientras tanto cambió la sesión
+                // o la pregunta ya se respondió, no hay nada que conciliar.
+                const sessionEpoch = sessionEpochRef.current;
+                cloudRes = await fetchCloudBundle(firebaseUser.uid);
+                if (
+                    sessionEpoch !== sessionEpochRef.current ||
+                    userRef.current?.uid !== firebaseUser.uid ||
+                    !hasUnownedLocalData()
+                ) {
+                    return { conciliation: null, applied: false };
+                }
+            }
             if (cloudRes.rawDoc) {
                 setUserData(cloudRes.rawDoc);
             }
@@ -353,15 +395,31 @@ export function AuthProvider({ children }) {
                 return { conciliation, applied: false };
             }
 
-            // Los conflictos de la misma identidad requieren una decisión explícita.
+            // Los conflictos y los datos sin dueño requieren una decisión explícita.
             dispatchSync({
                 type: 'CONCILIATION_EVALUATED',
-                conciliation,
+                conciliation:
+                    conciliation.outcome === 'unowned_local'
+                        ? { ...conciliation, remoteConfig: cloudRes.config }
+                        : conciliation,
             });
             return { conciliation, applied: false };
         },
         [refreshRecoveryBackup],
     );
+
+    // --- Si la nube no respondió al ingresar, preguntamos por los datos sin dueño al volver internet ---
+    useEffect(() => {
+        const handleOnline = () => {
+            const activeUser = userRef.current;
+            if (!activeUser || !hasUnownedLocalData()) return;
+            reconcileWithCloud(activeUser).catch(() => {
+                // Los datos siguen intactos; se vuelve a intentar al guardar, cargar o recargar.
+            });
+        };
+        window.addEventListener('online', handleOnline);
+        return () => window.removeEventListener('online', handleOnline);
+    }, [reconcileWithCloud]);
 
     // --- Efecto Principal: Observer de Autenticación ---
     useEffect(() => {
@@ -370,9 +428,14 @@ export function AuthProvider({ children }) {
             setLoading(true);
             try {
                 if (firebaseUser) {
-                    // A different account (or an anonymous visitor) never inherits local data.
+                    // Los datos de otra cuenta se descartan; los que no tienen dueño esperan una decisión.
                     if (clearLocalDataOwnedByAnotherSession(firebaseUser.uid)) {
                         refreshRecoveryBackup();
+                    }
+                    // Sin datos previos, todo lo que se cargue desde ahora pertenece a esta cuenta,
+                    // incluso si la nube no responde.
+                    if (!getLocalOwnerUid() && !hasUnownedLocalData()) {
+                        setLocalOwner(firebaseUser.uid);
                     }
                     setUser(firebaseUser);
                     userRef.current = firebaseUser;
@@ -412,7 +475,16 @@ export function AuthProvider({ children }) {
                     const previousUser = userRef.current;
                     setUser(null);
                     userRef.current = null;
-                    if (previousUser) {
+                    const pendingDeletion = storageRepository.getPendingAccountDeletion();
+                    if (
+                        previousUser &&
+                        pendingDeletion?.uid === previousUser.uid &&
+                        !pendingDeletion.clearLocalData
+                    ) {
+                        // Baja de cuenta en la que se eligió conservar la copia local: queda sin dueño.
+                        storageRepository.clearCloudSyncMetadata();
+                    }
+                    if (previousUser && !hasUnownedLocalData()) {
                         storageRepository.clearLocalUserData({
                             reason: 'logout',
                             previousUid: previousUser.uid,
@@ -428,13 +500,18 @@ export function AuthProvider({ children }) {
                 if (sessionEpoch !== sessionEpochRef.current) return;
                 if (import.meta.env.DEV) console.error('Error en el observer de Auth:', err);
                 logError(err, { route: 'auth/observer' });
+                const isUnowned = hasUnownedLocalData();
                 setFirestoreWarning(
-                    'No se pudo consultar la nube. Tus datos locales permanecen intactos y podés seguir offline.',
+                    isUnowned
+                        ? UNOWNED_OFFLINE_MESSAGE
+                        : 'No se pudo consultar la nube. Tus datos locales permanecen intactos y podés seguir offline.',
                 );
                 dispatchSync({
                     type: 'UPLOAD_FAILED',
                     errorCode: 'sync/observer-failed',
-                    errorMessage: 'No se pudo consultar el estado en la nube. Podés seguir trabajando localmente.',
+                    errorMessage: isUnowned
+                        ? UNOWNED_OFFLINE_MESSAGE
+                        : 'No se pudo consultar el estado en la nube. Podés seguir trabajando localmente.',
                 });
             } finally {
                 if (sessionEpoch === sessionEpochRef.current) setLoading(false);
@@ -477,7 +554,14 @@ export function AuthProvider({ children }) {
         [clearAuthError, clearFirestoreWarning],
     );
 
-    const signOut = useCallback(async () => {
+    /**
+     * Cierra la sesión y borra la copia local de la cuenta. Si hay cambios sin subir, no hace nada
+     * y devuelve `requiresConfirmation`, salvo que se pida descartarlos con `discardUnsynced`.
+     */
+    const signOut = useCallback(async ({ discardUnsynced = false } = {}) => {
+        if (!discardUnsynced && hasUnsyncedOwnedChanges()) {
+            return { ok: false, requiresConfirmation: true };
+        }
         clearAuthError();
         clearFirestoreWarning();
         const sessionUid = userRef.current?.uid ?? auth.currentUser?.uid ?? null;
@@ -485,7 +569,10 @@ export function AuthProvider({ children }) {
         userRef.current = null;
         setUser(null);
         setUserData(null);
-        storageRepository.clearLocalUserData({ reason: 'logout', previousUid: sessionUid });
+        // El avance sin dueño no es de la cuenta que se cierra: queda en el dispositivo.
+        if (!hasUnownedLocalData()) {
+            storageRepository.clearLocalUserData({ reason: 'logout', previousUid: sessionUid });
+        }
         refreshRecoveryBackup();
         setUserRole('user');
         dispatchSync({ type: 'SIGNED_OUT' });
@@ -497,6 +584,7 @@ export function AuthProvider({ children }) {
         } finally {
             clearLegacySession();
         }
+        return { ok: true };
     }, [clearAuthError, clearFirestoreWarning, refreshRecoveryBackup]);
 
     // --- Escrituras locales (local-first unificado en todos los módulos) ---
@@ -568,6 +656,28 @@ export function AuthProvider({ children }) {
                     code: 'sync/account-mismatch',
                     message: 'Primero resolvé a qué cuenta corresponden los datos de este dispositivo.',
                 };
+            }
+
+            // Nunca subimos avance sin dueño: primero hay que preguntar de quién es.
+            if (hasUnownedLocalData()) {
+                try {
+                    const { conciliation } = await reconcileWithCloud(activeUser);
+                    if (!conciliation) return { status: 'cancelled', code: 'sync/session-ended' };
+                    if (conciliation.outcome === 'unowned_local') {
+                        return { status: 'conflict', code: 'sync/unowned-local' };
+                    }
+                } catch {
+                    dispatchSync({
+                        type: 'UPLOAD_FAILED',
+                        errorCode: 'sync/unowned-check-failed',
+                        errorMessage: UNOWNED_OFFLINE_MESSAGE,
+                    });
+                    return {
+                        status: 'error',
+                        code: 'sync/unowned-check-failed',
+                        message: UNOWNED_OFFLINE_MESSAGE,
+                    };
+                }
             }
 
             const localBundle = storageRepository.readAcademicBundle();
@@ -649,7 +759,7 @@ export function AuthProvider({ children }) {
             trackCloudSyncResult({ result: 'error', origin: 'manual' });
             return result;
         },
-        [],
+        [reconcileWithCloud],
     );
 
     const loadFromCloud = useCallback(
@@ -678,6 +788,15 @@ export function AuthProvider({ children }) {
                 }
                 if (cloudRes.rawDoc) {
                     setUserData(cloudRes.rawDoc);
+                }
+
+                if (hasUnownedLocalData()) {
+                    const { conciliation } = await reconcileWithCloud(activeUser, {
+                        prefetchedCloud: cloudRes,
+                    });
+                    return conciliation?.outcome === 'unowned_local'
+                        ? { ok: false, requiresResolution: true, outcome: 'unowned_local' }
+                        : { ok: true, alreadySynced: true };
                 }
 
                 if (!cloudRes.exists || cloudRes.isEmpty) {
@@ -776,7 +895,7 @@ export function AuthProvider({ children }) {
                 };
             }
         },
-        [refreshRecoveryBackup],
+        [reconcileWithCloud, refreshRecoveryBackup],
     );
 
     const resolveSync = useCallback(
@@ -785,12 +904,22 @@ export function AuthProvider({ children }) {
             const conflict = syncStateRef.current.conflict;
             if (!activeUser || !conflict) return { ok: false };
             if (conflict.reason === 'account_mismatch') return { ok: false };
+            if (conflict.reason === 'unowned_local') {
+                // Cancelar cierra la sesión y deja el avance en el dispositivo, sin subirlo.
+                if (choice === 'cancel') return signOut();
+                if (!hasUnownedLocalData()) {
+                    return {
+                        ok: false,
+                        message: 'El avance de este dispositivo cambió. Recargá la página para ver el estado actual.',
+                    };
+                }
+            }
             const sessionEpoch = sessionEpochRef.current;
 
             if (choice === 'use_remote' || choice === 'download') {
                 let remoteBundle = conflict.remoteBundle;
                 let remoteRevision = conflict.remoteRevision ?? 0;
-                let remoteConfig = null;
+                let remoteConfig = conflict.remoteConfig ?? null;
 
                 if (!remoteBundle) {
                     const fresh = await fetchCloudBundle(activeUser.uid);
@@ -843,7 +972,7 @@ export function AuthProvider({ children }) {
                 return { ok: true, backedUp: applyRes.backedUp };
             }
 
-            // Los conflictos admitidos aquí pertenecen a la misma cuenta.
+            // La persona eligió conservar estos datos: desde acá pertenecen a la cuenta activa.
             const baseRevision = conflict.remoteRevision ?? 0;
             const currentMeta = storageRepository.getSyncMeta();
             storageRepository.setSyncMeta(
@@ -882,7 +1011,7 @@ export function AuthProvider({ children }) {
 
             return { ok: true, pendingLocal: true };
         },
-        [refreshRecoveryBackup, saveToCloud],
+        [refreshRecoveryBackup, saveToCloud, signOut],
     );
 
     const restorePreviousBackup = useCallback(() => {
@@ -923,17 +1052,20 @@ export function AuthProvider({ children }) {
     }, []);
 
     const importBackupJson = useCallback(
-        (rawJson) => {
+        (rawJson, { confirmUnowned = false } = {}) => {
             const parsed = parseImportBackupPayload(rawJson);
             if (!parsed.ok || !parsed.bundle) {
                 return { ok: false, error: parsed.error || 'Archivo de respaldo inválido.' };
             }
             const currentUid = userRef.current?.uid ?? null;
-            if (parsed.sourceUid !== currentUid) {
+            if (parsed.sourceUid !== null && parsed.sourceUid !== currentUid) {
                 return {
                     ok: false,
-                    error: 'El respaldo no pertenece a esta sesión y no se puede importar.',
+                    error: 'Este respaldo es de otra cuenta. Para importarlo, iniciá sesión con esa cuenta.',
                 };
+            }
+            if (parsed.sourceUid === null && !confirmUnowned) {
+                return { ok: false, requiresConfirmation: true };
             }
 
             const applyRes = storageRepository.applyRemoteBundleSafely(parsed.bundle, {
@@ -952,6 +1084,9 @@ export function AuthProvider({ children }) {
                         'No se pudo importar el respaldo. Tus datos actuales permanecen intactos.',
                 };
             }
+
+            // Importar con sesión es una elección explícita: el contenido nuevo es de esta cuenta.
+            if (currentUid && !getLocalOwnerUid()) setLocalOwner(currentUid);
 
             dispatchSync({
                 type: 'REHYDRATED_FROM_STORAGE',
@@ -1104,7 +1239,8 @@ export function AuthProvider({ children }) {
                 };
                 storageRepository.setPendingAccountDeletion(pendingState);
                 setPendingAccountDeletion(pendingState);
-                storageRepository.clearCloudSyncMetadata();
+                // Ya no hay copia en la nube, pero los datos locales siguen siendo de esta cuenta.
+                if (getLocalOwnerUid()) setLocalOwner(activeUser.uid);
                 setUserData(null);
             }
 

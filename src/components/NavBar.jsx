@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
     addToast,
     Button,
@@ -13,6 +13,7 @@ import { useAuth } from '../context/AuthContext';
 
 import ThemeSwitcher from './Shared/ThemeSwitcher';
 import LoginModal from './Auth/LoginModal';
+import SignOutDialog from './Auth/SignOutDialog';
 import NotificationCenter from './Notifications/NotificationCenter';
 import SyncStatusMenu from './Sync/SyncStatusMenu';
 import { GoogleIcon } from './Shared/BrandIcons';
@@ -43,6 +44,19 @@ const ROUTE_TITLES = {
 const UserPanel = ({ onSignInPress, isCollapsed }) => {
     const { user, userData, loading, isAuthenticated, signOut } = useAuth();
     const navigate = useNavigate();
+    const [isSignOutDialogOpen, setIsSignOutDialogOpen] = useState(false);
+
+    const notifySignedOut = () =>
+        addToast({ title: 'Sesión cerrada', description: '¡Hasta la próxima!', color: 'success' });
+
+    const handleSignOut = async () => {
+        const res = await signOut();
+        if (res?.requiresConfirmation) {
+            setIsSignOutDialogOpen(true);
+            return;
+        }
+        notifySignedOut();
+    };
 
     if (loading) {
         return (
@@ -148,10 +162,7 @@ const UserPanel = ({ onSignInPress, isCollapsed }) => {
                             isIconOnly
                             variant="light"
                             aria-label="Cerrar Sesión"
-                            onPress={async () => {
-                                await signOut();
-                                addToast({ title: 'Sesión cerrada', description: '¡Hasta la próxima!', color: 'success' });
-                            }}
+                            onPress={handleSignOut}
                             className="min-w-0 text-white/75 hover:text-white hover:bg-white/10"
                         >
                             <i className="fa-solid fa-right-from-bracket" />
@@ -177,14 +188,18 @@ const UserPanel = ({ onSignInPress, isCollapsed }) => {
                         size="sm"
                         className="w-full justify-start font-medium text-xs text-white/75 hover:text-white hover:bg-white/10 h-8 rounded-xl"
                         startContent={<i className="fa-solid fa-right-from-bracket text-xs" />}
-                        onPress={async () => {
-                            await signOut();
-                            addToast({ title: 'Sesión cerrada', description: '¡Hasta la próxima!', color: 'success' });
-                        }}
+                        onPress={handleSignOut}
                     >
                         Cerrar Sesión
                     </Button>
                 </>
+            )}
+            {isSignOutDialogOpen && (
+                <SignOutDialog
+                    isOpen
+                    onClose={() => setIsSignOutDialogOpen(false)}
+                    onSignedOut={notifySignedOut}
+                />
             )}
         </div>
     );

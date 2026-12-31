@@ -242,11 +242,27 @@ describe('syncStateMachine - Conciliación y separación account_mismatch vs con
             localBundle: bundleA,
             remoteBundle: {},
             currentUid: 'uid-1',
-            lastSyncedUid: null,
+            lastSyncedUid: 'uid-1',
             remoteSyncRevision: 0,
         });
 
         expect(res.outcome).toBe('keep_local_pending');
+    });
+
+    it('devuelve unowned_local para progreso sin dueño, con la nube vacía o con otro contenido', () => {
+        const remote = structuredClone(bundleA);
+        remote.progreso['17.14']['11073'] = 'Aprobado';
+        const evaluar = (remoteBundle) =>
+            evaluarConciliacionSync({
+                localBundle: bundleA,
+                remoteBundle,
+                currentUid: 'uid-1',
+                lastSyncedUid: null,
+            }).outcome;
+
+        expect(evaluar({})).toBe('unowned_local');
+        expect(evaluar(remote)).toBe('unowned_local');
+        expect(evaluar(bundleA)).toBe('in_sync');
     });
 });
 

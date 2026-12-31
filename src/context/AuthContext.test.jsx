@@ -398,7 +398,7 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
         mockLogout.mockRejectedValueOnce(new Error('auth/network-request-failed'));
         const authBox = renderWithAuth();
 
-        await act(async () => { await authBox.current.signOut(); });
+        await act(async () => { await authBox.current.signOut({ discardUnsynced: true }); });
 
         expect(authBox.current.isAuthenticated).toBe(false);
         expect(storageRepository.readAcademicBundle().progreso).toEqual({});
@@ -469,8 +469,8 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
         expect(storageRepository.getPlanActivo()).toBe('20.08');
     });
 
-    it('el visitante conserva sus datos locales, pero iniciar sesión no los mezcla con la cuenta', async () => {
-        storageRepository.setProgreso('17.14', { '11071': 'Visitante' }, { silent: true });
+    it('el visitante conserva sus datos locales y, al iniciar sesión, elige sin que se mezclen con la cuenta', async () => {
+        storageRepository.setProgreso('17.14', { '11071': 'Aprobado' }, { silent: true });
         storageRepository.setPlanActivo('17.14', { silent: true });
         const remote = {
             progreso: { '17.14': { '11072': 'Regular' } },
@@ -488,14 +488,26 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
         const authBox = renderWithAuth();
 
         await act(async () => { await authObserverCallback(null); });
-        expect(storageRepository.getProgreso('17.14')).toEqual({ '11071': 'Visitante' });
+        expect(storageRepository.getProgreso('17.14')).toEqual({ '11071': 'Aprobado' });
         expect(storageRepository.getPlanActivo()).toBe('17.14');
 
         await act(async () => {
             await authObserverCallback({ uid: 'uid-cuenta-B', email: 'b@unlu.edu.ar' });
         });
+        // Nada cambia hasta que la persona elige.
+        expect(screen.getByText('¿Con qué avance querés seguir?')).toBeTruthy();
+        expect(storageRepository.getProgreso('17.14')).toEqual({ '11071': 'Aprobado' });
+        expect(storageRepository.getPlanActivo()).toBe('17.14');
+        expect(mockUploadAcademicSnapshot).not.toHaveBeenCalled();
+
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Usar el de mi cuenta' }));
+        });
         expect(storageRepository.getProgreso('17.14')).toEqual({ '11072': 'Regular' });
         expect(storageRepository.getPlanActivo()).toBe('20.08');
+        expect(storageRepository.getRecoveryBackup()?.bundle.progreso['17.14']).toEqual({
+            '11071': 'Aprobado',
+        });
         expect(authBox.current.isAuthenticated).toBe(true);
     });
 
@@ -806,7 +818,7 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
         act(() => {
             unownedImport = authBox.current.importBackupJson(JSON.stringify(unownedPayload));
         });
-        expect(unownedImport.ok).toBe(false);
+        expect(unownedImport).toMatchObject({ ok: false, requiresConfirmation: true });
         expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.PENDING);
 
         const foreignPayload = buildExportBackupPayload(
@@ -1042,5 +1054,401 @@ describe('AuthContext + SyncModal - Integración React completa (Etapa 6A.2)', (
         expect(res).toMatchObject({ ok: true, status: 'completed', firestoreDeleted: true, authDeleted: true });
         expect(mockDeleteUserCloudData).not.toHaveBeenCalled();
         expect(storageRepository.getPendingAccountDeletion()).toBeNull();
+    });
+});
+
+describe('AuthContext - Avance local sin dueño (TRA-5)', () => {
+    const VISITOR = { '11071': 'Aprobado', '11072': 'Regular' };
+    const USER = { uid: 'uid-1', email: 'uno@example.test' };
+    const EMPTY_CLOUD = {
+        exists: false,
+        syncRevision: 0,
+        bundle: { progreso: {}, progresoDetalles: {}, cursada: {}, simulaciones: {} },
+        hash: null,
+        isEmpty: true,
+        config: null,
+        rawDoc: null,
+    };
+    const cloudWith = (progreso, revision = 3, config = null) =>
+        makeCloudResponse(
+            { progreso: { '17.14': progreso }, progresoDetalles: {}, cursada: {}, simulaciones: {} },
+            revision,
+            { uid: USER.uid, syncRevision: revision, config },
+        );
+    const seedVisitor = () => {
+        storageRepository.setProgreso('17.14', VISITOR, { silent: true });
+        storageRepository.setPlanActivo('17.14', { silent: true });
+    };
+    const seedOwned = (uid, { synced = true } = {}) => {
+        seedVisitor();
+        storageRepository.setSyncMeta({
+            syncRevision: 3,
+            lastSyncedHash: synced ? computeBundleHash(storageRepository.readAcademicBundle()) : null,
+            lastSyncedUid: uid,
+            lastSyncedAt: null,
+        }, { silent: true });
+    };
+    const login = async (user = USER) => {
+        auth.currentUser = user;
+        await act(async () => { await authObserverCallback(user); });
+    };
+    const click = async (name) => {
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+    };
+    const expectVisitorIntact = () => {
+        expect(storageRepository.getProgreso('17.14')).toEqual(VISITOR);
+        expect(storageRepository.getPlanActivo()).toBe('17.14');
+    };
+    // Reproduce el efecto real de una subida confirmada (metadatos incluidos).
+    const mockUploadOk = (revision = 1) => {
+        mockUploadAcademicSnapshot.mockImplementation(async (uid) => {
+            const hash = computeBundleHash(storageRepository.readAcademicBundle());
+            storageRepository.setSyncMeta({
+                syncRevision: revision,
+                lastSyncedHash: hash,
+                lastSyncedUid: uid,
+                lastSyncedAt: '2026-12-28T12:00:00Z',
+            }, { silent: true });
+            return {
+                status: 'synced',
+                syncRevision: revision,
+                uploadedHash: hash,
+                currentLocalHash: hash,
+                hasConcurrentLocalEdits: false,
+                syncedAt: '2026-12-28T12:00:00Z',
+            };
+        });
+    };
+
+    beforeEach(() => {
+        vi.resetAllMocks();
+        window.localStorage.clear();
+        auth.currentUser = null;
+        authObserverCallback = null;
+        mockGetUserRole.mockResolvedValue('user');
+        mockLogout.mockResolvedValue(undefined);
+        Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+    });
+
+    afterEach(() => cleanup());
+
+    it('caso A: con la nube vacía pregunta antes de tocar nada y sube solo si la persona acepta', async () => {
+        seedVisitor();
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        renderWithAuth();
+        await act(async () => { await authObserverCallback(null); });
+        await login();
+
+        expect(screen.getByText('¿Pasamos este avance a tu cuenta?')).toBeTruthy();
+        expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.CONFLICT);
+        expectVisitorIntact();
+        expect(storageRepository.getSyncMeta()?.lastSyncedUid ?? null).toBeNull();
+        expect(mockUploadAcademicSnapshot).not.toHaveBeenCalled();
+
+        mockUploadOk(1);
+        await click('Pasar a mi cuenta');
+
+        expect(mockUploadAcademicSnapshot).toHaveBeenCalledWith(
+            USER.uid,
+            expect.objectContaining({ expectedRevision: 0 }),
+        );
+        expect(screen.getByTestId('show-modal').textContent).toBe('false');
+        expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.SYNCED);
+        expect(storageRepository.getSyncMeta()?.lastSyncedUid).toBe(USER.uid);
+        expectVisitorIntact();
+    });
+
+    it('caso B: una sesión de v1 ya abierta (sin metadatos) también pregunta y conserva el avance', async () => {
+        createActiveSession();
+        seedVisitor();
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        renderWithAuth();
+        await login();
+
+        expect(screen.getByText('¿Pasamos este avance a tu cuenta?')).toBeTruthy();
+        expectVisitorIntact();
+        expect(mockUploadAcademicSnapshot).not.toHaveBeenCalled();
+    });
+
+    it('cancelar cierra la sesión sin borrar ni subir, y la pregunta vuelve en el próximo ingreso', async () => {
+        seedVisitor();
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        const authBox = renderWithAuth();
+        await login();
+        await click('Cancelar y cerrar sesión');
+
+        expect(mockLogout).toHaveBeenCalledTimes(1);
+        expect(authBox.current.isAuthenticated).toBe(false);
+        auth.currentUser = null;
+        await act(async () => { await authObserverCallback(null); });
+        expectVisitorIntact();
+        expect(mockUploadAcademicSnapshot).not.toHaveBeenCalled();
+
+        await login();
+        expect(screen.getByText('¿Pasamos este avance a tu cuenta?')).toBeTruthy();
+    });
+
+    it('el cierre de sesión hecho en otra pestaña no borra el avance sin dueño', async () => {
+        seedVisitor();
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        renderWithAuth();
+        await login();
+        auth.currentUser = null;
+        await act(async () => { await authObserverCallback(null); });
+        expectVisitorIntact();
+    });
+
+    it('si la nube tiene otro avance, puede elegir el del dispositivo y se sube sobre la revisión vista', async () => {
+        seedVisitor();
+        mockFetchCloudBundle.mockResolvedValue(cloudWith({ '11099': 'Aprobado' }, 7));
+        renderWithAuth();
+        await login();
+        mockUploadOk(8);
+        await click('Usar el de este dispositivo');
+
+        expect(mockUploadAcademicSnapshot).toHaveBeenCalledWith(
+            USER.uid,
+            expect.objectContaining({ expectedRevision: 7 }),
+        );
+        expectVisitorIntact();
+        expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.SYNCED);
+    });
+
+    it('si la subida elegida falla, el avance queda en el dispositivo como pendiente de la cuenta', async () => {
+        seedVisitor();
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        renderWithAuth();
+        await login();
+        mockUploadAcademicSnapshot.mockResolvedValue({ status: 'error', code: 'x', message: 'falló' });
+        await click('Pasar a mi cuenta');
+
+        expectVisitorIntact();
+        expect(storageRepository.getSyncMeta()?.lastSyncedUid).toBe(USER.uid);
+        expect(screen.getByTestId('show-modal').textContent).toBe('false');
+        expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.ERROR);
+    });
+
+    it('si el avance es idéntico al de la nube no pregunta', async () => {
+        seedVisitor();
+        mockFetchCloudBundle.mockResolvedValue(cloudWith(VISITOR));
+        renderWithAuth();
+        await login();
+        expect(screen.getByTestId('show-modal').textContent).toBe('false');
+        expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.SYNCED);
+        expectVisitorIntact();
+    });
+
+    it('si solo hay un plan elegido no pregunta ni lo borra', async () => {
+        storageRepository.setPlanActivo('17.14', { silent: true });
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        renderWithAuth();
+        await login();
+        expect(screen.getByTestId('show-modal').textContent).toBe('false');
+        expect(storageRepository.getPlanActivo()).toBe('17.14');
+    });
+
+    it('caso C: con la nube caída conserva todo, no deja subir sin preguntar y pregunta al reintentar', async () => {
+        seedVisitor();
+        mockFetchCloudBundle.mockRejectedValue(new Error('unavailable'));
+        const authBox = renderWithAuth();
+        await login();
+
+        expectVisitorIntact();
+        expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.ERROR);
+        expect(authBox.current.syncState.errorMessage).toMatch(/sigue intacto/);
+
+        await act(async () => { await authBox.current.saveToCloud(); });
+        expect(mockUploadAcademicSnapshot).not.toHaveBeenCalled();
+        expectVisitorIntact();
+
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        let res;
+        await act(async () => { res = await authBox.current.saveToCloud(); });
+        expect(res.status).toBe('conflict');
+        expect(mockUploadAcademicSnapshot).not.toHaveBeenCalled();
+        expect(screen.getByText('¿Pasamos este avance a tu cuenta?')).toBeTruthy();
+    });
+
+    it('caso C: «Cargar desde la nube» también pregunta, aunque la nube esté vacía', async () => {
+        seedVisitor();
+        mockFetchCloudBundle.mockRejectedValueOnce(new Error('unavailable'));
+        const authBox = renderWithAuth();
+        await login();
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        let res;
+        await act(async () => { res = await authBox.current.loadFromCloud(); });
+        expect(res.requiresResolution).toBe(true);
+        expect(screen.getByText('¿Pasamos este avance a tu cuenta?')).toBeTruthy();
+        expectVisitorIntact();
+    });
+
+    it('caso C: al volver internet pregunta sin que haga falta recargar', async () => {
+        Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+        seedVisitor();
+        mockFetchCloudBundle.mockRejectedValueOnce(new Error('offline'));
+        renderWithAuth();
+        await login();
+        expect(screen.getByTestId('show-modal').textContent).toBe('false');
+
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        await act(async () => { window.dispatchEvent(new Event('online')); });
+        await waitFor(() =>
+            expect(screen.getByText('¿Pasamos este avance a tu cuenta?')).toBeTruthy(),
+        );
+        expectVisitorIntact();
+    });
+
+    it('lo que se carga con sesión y la nube caída queda a nombre de esa cuenta, no sin dueño', async () => {
+        mockFetchCloudBundle.mockRejectedValueOnce(new Error('unavailable'));
+        const authBox = renderWithAuth();
+        await login({ uid: 'uid-A', email: 'a@example.test' });
+        act(() => { authBox.current.updateAuthProgreso('17.14', VISITOR); });
+
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        await login({ uid: 'uid-B', email: 'b@example.test' });
+        expect(storageRepository.getProgreso('17.14')).toBeNull();
+        expect(screen.getByTestId('show-modal').textContent).toBe('false');
+    });
+
+    it('aislamiento: los datos de otro UID no se muestran ni se ofrecen, aunque la nube falle', async () => {
+        seedOwned('uid-A');
+        mockFetchCloudBundle.mockRejectedValue(new Error('unavailable'));
+        renderWithAuth();
+        await login({ uid: 'uid-B', email: 'b@example.test' });
+        expect(storageRepository.getProgreso('17.14')).toBeNull();
+        expect(storageRepository.getPlanActivo()).toBeNull();
+        expect(screen.getByTestId('show-modal').textContent).toBe('false');
+    });
+
+    it('aislamiento: una copia de recuperación de otro UID no pasa a la cuenta nueva', async () => {
+        seedVisitor();
+        storageRepository.saveRecoveryBackup(
+            { progreso: { '17.14': { '11099': 'Aprobado' } } },
+            { sourceUid: 'uid-A' },
+        );
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        renderWithAuth();
+        await login({ uid: 'uid-B', email: 'b@example.test' });
+        expect(storageRepository.getRecoveryBackup()).toBeNull();
+        expectVisitorIntact();
+    });
+
+    it('aislamiento: con una baja de cuenta a medias, los datos siguen siendo de esa cuenta', async () => {
+        const userA = { uid: 'uid-A', email: 'a@example.test' };
+        seedOwned(userA.uid);
+        mockFetchCloudBundle.mockResolvedValueOnce(cloudWith(VISITOR));
+        const authBox = renderWithAuth();
+        await login(userA);
+        mockReauthenticateWithGoogle.mockResolvedValue({ user: userA });
+        mockDeleteUserCloudData.mockResolvedValue(undefined);
+        mockDeleteCurrentAuthUser.mockRejectedValue({ code: 'auth/requires-recent-login' });
+        await act(async () => { await authBox.current.deleteAccount({ clearLocalData: true }); });
+        expectVisitorIntact();
+
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        await login({ uid: 'uid-B', email: 'b@example.test' });
+        expect(storageRepository.getProgreso('17.14')).toBeNull();
+        expect(screen.getByTestId('show-modal').textContent).toBe('false');
+    });
+
+    it.each([
+        [false, VISITOR],
+        [true, null],
+    ])('al eliminar la cuenta (borrar datos locales: %s) respeta la elección aunque Firebase avise antes', async (clearLocalData, expected) => {
+        seedOwned(USER.uid);
+        mockFetchCloudBundle.mockResolvedValue(cloudWith(VISITOR));
+        const authBox = renderWithAuth();
+        await login();
+        mockReauthenticateWithGoogle.mockResolvedValue({ user: USER });
+        mockDeleteUserCloudData.mockResolvedValue(undefined);
+        mockDeleteCurrentAuthUser.mockImplementation(async () => {
+            auth.currentUser = null;
+            await authObserverCallback(null);
+        });
+        let res;
+        await act(async () => { res = await authBox.current.deleteAccount({ clearLocalData }); });
+        expect(res.ok).toBe(true);
+        expect(storageRepository.getProgreso('17.14')).toEqual(expected);
+        expect(storageRepository.getSyncMeta()).toBeNull();
+    });
+
+    it('caso D: un JSON sin cuenta pide confirmación, respalda e importa; el de otro UID se rechaza siempre', async () => {
+        seedOwned(USER.uid);
+        mockFetchCloudBundle.mockResolvedValue(cloudWith(VISITOR));
+        const authBox = renderWithAuth();
+        await login();
+        const imported = { progreso: { '17.14': { '11100': 'Aprobado' } } };
+        const run = (payload, options) => {
+            let res;
+            act(() => { res = authBox.current.importBackupJson(JSON.stringify(payload), options); });
+            return res;
+        };
+
+        const legacy = buildExportBackupPayload(imported);
+        delete legacy.sourceUid;
+        for (const payload of [buildExportBackupPayload(imported), legacy]) {
+            expect(run(payload)).toMatchObject({ ok: false, requiresConfirmation: true });
+            expectVisitorIntact();
+        }
+
+        const foreign = buildExportBackupPayload(imported, { sourceUid: 'uid-A' });
+        const foreignRes = run(foreign, { confirmUnowned: true });
+        expect(foreignRes.ok).toBe(false);
+        expect(foreignRes.requiresConfirmation).toBeUndefined();
+        expect(foreignRes.error).toMatch(/otra cuenta/);
+        expectVisitorIntact();
+
+        expect(run(legacy, { confirmUnowned: true })).toMatchObject({ ok: true, backedUp: true });
+        expect(storageRepository.getProgreso('17.14')).toEqual({ '11100': 'Aprobado' });
+        expect(storageRepository.getRecoveryBackup()?.bundle.progreso['17.14']).toEqual(VISITOR);
+        expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.PENDING);
+        expect(mockUploadAcademicSnapshot).not.toHaveBeenCalled();
+    });
+
+    it('cerrar sesión con cambios sin subir no borra nada hasta confirmar', async () => {
+        seedOwned(USER.uid);
+        mockFetchCloudBundle.mockResolvedValue(cloudWith(VISITOR));
+        const authBox = renderWithAuth();
+        await login();
+        const edited = { ...VISITOR, '11073': 'Cursando' };
+        act(() => { authBox.current.updateAuthProgreso('17.14', edited); });
+
+        let res;
+        await act(async () => { res = await authBox.current.signOut(); });
+        expect(res).toMatchObject({ ok: false, requiresConfirmation: true });
+        expect(mockLogout).not.toHaveBeenCalled();
+        expect(authBox.current.isAuthenticated).toBe(true);
+        expect(storageRepository.getProgreso('17.14')).toEqual(edited);
+
+        await act(async () => { res = await authBox.current.signOut({ discardUnsynced: true }); });
+        expect(res.ok).toBe(true);
+        expect(mockLogout).toHaveBeenCalledTimes(1);
+        expect(storageRepository.getProgreso('17.14')).toBeNull();
+        expect(storageRepository.getPlanActivo()).toBeNull();
+    });
+
+    it('cerrar sesión con todo subido no pide confirmación', async () => {
+        seedOwned(USER.uid);
+        mockFetchCloudBundle.mockResolvedValue(cloudWith(VISITOR));
+        const authBox = renderWithAuth();
+        await login();
+        await act(async () => { await authBox.current.signOut(); });
+        expect(authBox.current.isAuthenticated).toBe(false);
+        expect(storageRepository.getProgreso('17.14')).toBeNull();
+    });
+
+    it('si otra pestaña ya resolvió la pregunta, esta la cierra', async () => {
+        seedVisitor();
+        mockFetchCloudBundle.mockResolvedValue(EMPTY_CLOUD);
+        renderWithAuth();
+        await login();
+        storageRepository.setSyncMeta({
+            syncRevision: 0, lastSyncedHash: null, lastSyncedUid: USER.uid, lastSyncedAt: null,
+        }, { silent: true });
+        act(() => {
+            window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEYS.SYNC_META }));
+        });
+        expect(screen.getByTestId('show-modal').textContent).toBe('false');
+        expect(screen.getByTestId('sync-status').textContent).toBe(SYNC_STATUS.PENDING);
     });
 });
